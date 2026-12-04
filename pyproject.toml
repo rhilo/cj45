@@ -34,6 +34,7 @@ cyberllm-preprocess = "cyberllm.preprocess.pipeline:main"
 cyberllm-train = "cyberllm.train.trainer:main"
 cyberllm-eval = "cyberllm.train.evaluate:main"
 cyberllm-export = "cyberllm.train.export:main"
+cyberllm-publish = "cyberllm.publish.hf_hub:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -433,7 +433,18 @@ class CyberLLMApp(App[None]):
                 with Horizontal(classes="action-bar"):
                     yield Button("Run Unfiltered Smoke Eval", id="btn-eval-run", classes="primary")
                     yield Button("Export GGUF (Q4_K_M / Q8_0)", id="btn-export-run", classes="success")
+                    yield Button("Push Dataset to HF", id="btn-hf-push-dataset", classes="accent")
+                    yield Button("Push Model + GGUF to HF", id="btn-hf-push-model", classes="primary")
                     yield Button("Reload Reports", id="btn-eval-reload")
+                with Vertical(id="hf-publish-panel", classes="panel"):
+                    yield Label("Hugging Face Hub Publish (Write HF_TOKEN from Tab 2)", classes="section-title")
+                    with Horizontal(classes="field-row"):
+                        yield Label("Dataset Repo:", classes="compact-label")
+                        yield Input(placeholder="user/cyberllm-dataset (or short name)", id="hf-dataset-repo")
+                        yield Label("Model Repo:", classes="compact-label")
+                        yield Input(placeholder="user/cyberllm-qwen35-2b", id="hf-model-repo")
+                        yield Label("Private:", classes="compact-label")
+                        yield Switch(value=self.train_cfg.hf_private, id="hf-private-switch")
                 with Horizontal(classes="split-row"):
                     with Vertical(classes="panel half-panel"):
                         yield Label("Smoke Eval Results (Refusal-free, EOS, AST)", classes="section-title")
@@ -559,7 +570,9 @@ class CyberLLMApp(App[None]):
                         severity="error",
                     )
 
-        metrics_path = self._resolve_path(self.train_cfg.metrics_log_path)
+        metrics_path = resolve_live_log_path(
+            self.train_cfg.metrics_log_path, workspace_dir=self.paths.workspace_dir
+        )
         if metrics_path != self.metrics_reader.path:
             self.metrics_reader = MetricsLogReader(metrics_path)
         new_records = await asyncio.to_thread(self.metrics_reader.poll_new)
@@ -676,6 +689,9 @@ class CyberLLMApp(App[None]):
         self.query_one("#cfg-train-quants", Input).value = ",".join(self.train_cfg.gguf_quants)
         self.query_one("#cfg-train-outdir", Input).value = self.train_cfg.output_dir
         self.query_one("#cfg-train-ggufdir", Input).value = self.train_cfg.gguf_dir
+        self.query_one("#hf-dataset-repo", Input).value = self.train_cfg.hf_dataset_repo
+        self.query_one("#hf-model-repo", Input).value = self.train_cfg.hf_model_repo
+        self.query_one("#hf-private-switch", Switch).value = self.train_cfg.hf_private
         self._update_vram_fit_banner()
 
     def _update_vram_fit_banner(self) -> None:
@@ -758,6 +774,9 @@ class CyberLLMApp(App[None]):
             self.train_cfg.metrics_log_path,
             self.paths.workspace_dir,
         )
+        tr.hf_dataset_repo = self.query_one("#hf-dataset-repo", Input).value.strip()
+        tr.hf_model_repo = self.query_one("#hf-model-repo", Input).value.strip()
+        tr.hf_private = bool(self.query_one("#hf-private-switch", Switch).value)
 
         tr.validate()
         return ds, tr
@@ -1203,8 +1222,58 @@ class CyberLLMApp(App[None]):
             self.launch_stages(["eval"])
         elif bid == "btn-export-run":
             self.launch_stages(["export"])
+        elif bid == "btn-hf-push-dataset":
+            self.launch_hf_publish("dataset")
+        elif bid == "btn-hf-push-model":
+            self.launch_hf_publish("model")
         elif bid == "btn-eval-reload":
             self._load_existing_reports()
+
+    def launch_hf_publish(self, target: str) -> None:
+        if not self._ensure_no_running_job():
+            return
+        if not self._save_both_configs():
+            return
+
+        repo_id = (
+            self.train_cfg.hf_dataset_repo if target == "dataset" else self.train_cfg.hf_model_repo
+        ).strip()
+        if not repo_id:
+            field_lbl = "Dataset Repo" if target == "dataset" else "Model Repo"
+            self.notify(
+                f"Enter a {field_lbl} (e.g. username/cyberllm-{target}) first.",
+                severity="warning",
+            )
+            return
+
+        py = self._target_python()
+        env_over = build_job_env(self.paths)
+        cmd = [
+            py,
+            str(self.repo_dir / "scripts" / "publish_hf.py"),
+            "--config",
+            str(self.train_cfg_path),
+            "--target",
+            target,
+        ]
+        if target == "dataset":
+            cmd.extend(["--dataset-repo", repo_id])
+        else:
+            cmd.extend(["--model-repo", repo_id])
+            if self.train_cfg.save_merged_bf16:
+                cmd.append("--include-merged")
+        if not self.train_cfg.hf_private:
+            cmd.append("--public")
+
+        label = f"Publish {target} to HF Hub ({repo_id}, private={self.train_cfg.hf_private})"
+        job = self.job_manager.launch(
+            steps=[{"stage": "export", "label": label, "command": cmd, "env_overrides": env_over}],
+            repo_dir=self.repo_dir,
+            python_exe=py,
+            env_overrides=env_over,
+        )
+        self._attach_to_job(job)
+        self._append_log(f"Started detached HF Hub publish job {job.job_id}: {label}")
 
 
 def main(argv: list[str] | None = None) -> int:

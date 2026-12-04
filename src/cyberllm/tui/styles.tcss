@@ -328,6 +328,11 @@ Switch {
     height: 1fr;
 }
 
+#hf-publish-panel {
+    height: 8;
+    margin: 0 0 1 0;
+}
+
 .half-panel {
     width: 1fr;
     margin: 0 1 0 0;

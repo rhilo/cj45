@@ -30,3 +30,6 @@ gguf_quants: ["q4_k_m", "q8_0"]
 save_merged_bf16: false
 metrics_log_path: "logs/iterations.jsonl"
 auto_scale_from_gpu: true
+hf_dataset_repo: ""
+hf_model_repo: ""
+hf_private: true

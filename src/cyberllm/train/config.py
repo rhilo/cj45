@@ -50,6 +50,9 @@ class TrainConfig:
     save_merged_bf16: bool = False
     metrics_log_path: str = "logs/iterations.jsonl"
     auto_scale_from_gpu: bool = True
+    hf_dataset_repo: str = ""
+    hf_model_repo: str = ""
+    hf_private: bool = True
 
     @property
     def is_base_model(self) -> bool:
@@ -157,6 +160,9 @@ class TrainConfig:
             save_merged_bf16=bool(raw.get("save_merged_bf16", d.save_merged_bf16)),
             metrics_log_path=str(raw.get("metrics_log_path", d.metrics_log_path)),
             auto_scale_from_gpu=bool(raw.get("auto_scale_from_gpu", d.auto_scale_from_gpu)),
+            hf_dataset_repo=str(raw.get("hf_dataset_repo", d.hf_dataset_repo) or ""),
+            hf_model_repo=str(raw.get("hf_model_repo", d.hf_model_repo) or ""),
+            hf_private=bool(raw.get("hf_private", d.hf_private)),
         )
         cfg.validate()
         return cfg
