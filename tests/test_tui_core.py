@@ -173,9 +173,14 @@ class TestBrailleGraphAndState(unittest.TestCase):
                     mock.patch("cyberllm.tui.provision.os.link", side_effect=eperm),
                 ):
                     paths = resolve_runtime_paths(Path(tmp))
-                    self.assertNotEqual(paths.venv_dir, Path(tmp) / ".venv")
-                    self.assertEqual(paths.venv_dir, Path.home() / ".cache" / "cyberllm-venv")
+                    expected_local = Path.home() / ".cache" / "cyberllm"
+                    self.assertEqual(paths.venv_dir, expected_local / "venv")
+                    self.assertEqual(paths.uv_cache_dir, expected_local / "uv")
+                    self.assertEqual(paths.uv_python_dir, expected_local / "uv-python")
+                    self.assertEqual(paths.pip_cache_dir, expected_local / "pip")
+                    self.assertEqual(paths.torch_extensions_dir, expected_local / "torch_extensions")
                     self.assertEqual(paths.hf_home, Path(tmp).resolve() / ".cache" / "huggingface")
+                    self.assertEqual(paths.logs_dir, Path(tmp).resolve() / "logs")
 
                     env_map = build_cache_env(paths)
                     self.assertEqual(env_map["UV_LINK_MODE"], "copy")

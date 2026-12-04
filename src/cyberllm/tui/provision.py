@@ -100,17 +100,21 @@ def _same_filesystem(a: Path, b: Path) -> bool:
 def resolve_runtime_paths(repo_dir: Path) -> RuntimePaths:
     """Pick persistent /workspace on RunPod pods or repo-local dirs on macOS/Linux."""
     workspace = resolve_workspace_dir(repo_dir)
+    posix_ok = _dir_supports_chmod(workspace)
     env_venv = os.environ.get("CYBERLLM_VENV")
+
+    cache_dir = workspace / ".cache"
+    # Wheel/archive extraction (uv, pip, uv-python) and compiled .so extensions call chmod;
+    # move them to local POSIX disk when /workspace rejects chmod, keeping HF weights & outputs on /workspace.
+    exec_cache_root = cache_dir if posix_ok else (Path.home() / ".cache" / "cyberllm")
     if env_venv:
         venv_dir = Path(env_venv)
-    elif _dir_supports_chmod(workspace):
+    elif posix_ok:
         venv_dir = workspace / ".venv"
     else:
-        # Restricted mounts (e.g., RunPod MooseFS/Network Volumes) block chmod inside .venv/bin
-        venv_dir = Path.home() / ".cache" / "cyberllm-venv"
+        venv_dir = exec_cache_root / "venv"
 
     bin_py = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    cache_dir = workspace / ".cache"
     hf_home = Path(os.environ.get("HF_HOME", str(cache_dir / "huggingface")))
 
     return RuntimePaths(
@@ -118,16 +122,16 @@ def resolve_runtime_paths(repo_dir: Path) -> RuntimePaths:
         venv_dir=venv_dir,
         venv_python=bin_py,
         cache_dir=cache_dir,
-        uv_cache_dir=Path(os.environ.get("UV_CACHE_DIR", str(cache_dir / "uv"))),
+        uv_cache_dir=Path(os.environ.get("UV_CACHE_DIR", str(exec_cache_root / "uv"))),
         uv_python_dir=Path(
-            os.environ.get("UV_PYTHON_INSTALL_DIR", str(cache_dir / "uv-python"))
+            os.environ.get("UV_PYTHON_INSTALL_DIR", str(exec_cache_root / "uv-python"))
         ),
         hf_home=hf_home,
         hf_token_path=hf_home / "token",
         torch_extensions_dir=Path(
-            os.environ.get("TORCH_EXTENSIONS_DIR", str(cache_dir / "torch_extensions"))
+            os.environ.get("TORCH_EXTENSIONS_DIR", str(exec_cache_root / "torch_extensions"))
         ),
-        pip_cache_dir=Path(os.environ.get("PIP_CACHE_DIR", str(cache_dir / "pip"))),
+        pip_cache_dir=Path(os.environ.get("PIP_CACHE_DIR", str(exec_cache_root / "pip"))),
         logs_dir=workspace / "logs",
         env_file=workspace / ".env.sh",
     )

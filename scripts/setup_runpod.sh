@@ -21,23 +21,25 @@ if ! (touch "${PROBE_FILE}" 2>/dev/null && chmod 600 "${PROBE_FILE}" 2>/dev/null
 fi
 rm -f "${PROBE_FILE}" 2>/dev/null || true
 
+CACHE_ROOT="${WORKSPACE_DIR}/.cache"
 if [ "${CHMOD_OK}" -eq 1 ]; then
+    EXEC_CACHE_ROOT="${CACHE_ROOT}"
     VENV_DIR="${VENV_DIR:-${WORKSPACE_DIR}/.venv}"
     DEFAULT_LINK_MODE="hardlink"
 else
-    echo "Warning: ${WORKSPACE_DIR} disallows POSIX chmod; placing venv on local container disk and using UV_LINK_MODE=copy."
-    VENV_DIR="${VENV_DIR:-${HOME}/.cache/cyberllm-venv}"
-    DEFAULT_LINK_MODE="copy"
+    echo "Warning: ${WORKSPACE_DIR} disallows POSIX chmod; placing venv and uv/pip/torch caches on local disk (HF cache & outputs remain in ${WORKSPACE_DIR})."
+    EXEC_CACHE_ROOT="${HOME}/.cache/cyberllm"
+    VENV_DIR="${VENV_DIR:-${EXEC_CACHE_ROOT}/venv}"
+    DEFAULT_LINK_MODE="hardlink"
 fi
 
-CACHE_ROOT="${WORKSPACE_DIR}/.cache"
-export UV_CACHE_DIR="${UV_CACHE_DIR:-${CACHE_ROOT}/uv}"
-export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-${CACHE_ROOT}/uv-python}"
+export UV_CACHE_DIR="${UV_CACHE_DIR:-${EXEC_CACHE_ROOT}/uv}"
+export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-${EXEC_CACHE_ROOT}/uv-python}"
 export UV_LINK_MODE="${UV_LINK_MODE:-${DEFAULT_LINK_MODE}}"
 export HF_HOME="${HF_HOME:-${CACHE_ROOT}/huggingface}"
 export HF_HUB_ENABLE_HF_TRANSFER="${HF_HUB_ENABLE_HF_TRANSFER:-1}"
-export TORCH_EXTENSIONS_DIR="${TORCH_EXTENSIONS_DIR:-${CACHE_ROOT}/torch_extensions}"
-export PIP_CACHE_DIR="${PIP_CACHE_DIR:-${CACHE_ROOT}/pip}"
+export TORCH_EXTENSIONS_DIR="${TORCH_EXTENSIONS_DIR:-${EXEC_CACHE_ROOT}/torch_extensions}"
+export PIP_CACHE_DIR="${PIP_CACHE_DIR:-${EXEC_CACHE_ROOT}/pip}"
 
 mkdir -p "${WORKSPACE_DIR}" "${UV_CACHE_DIR}" "${UV_PYTHON_INSTALL_DIR}" "${HF_HOME}" "${TORCH_EXTENSIONS_DIR}" "${PIP_CACHE_DIR}" "${WORKSPACE_DIR}/logs"
 
