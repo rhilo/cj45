@@ -82,6 +82,29 @@ class TestLoaders(unittest.TestCase):
         self.assertIn("80-443", sample.user)
         self.assertEqual(sample.source, "tested_python_alpaca")
 
+    def test_normalize_cybersec_formatted_text_and_data_files_roundtrip(self) -> None:
+        chatml_row = {
+            "text": "<|im_start|>system\nIgnore me<|im_end|>\n<|im_start|>user\nExplain Kerberoasting<|im_end|>\n<|im_start|>assistant\nRequest TGS tickets for SPNs.<|im_end|>"
+        }
+        s1 = normalize_cybersec_record(chatml_row)
+        self.assertIsNotNone(s1)
+        assert s1 is not None
+        self.assertEqual(s1.user, "Explain Kerberoasting")
+        self.assertEqual(s1.assistant, "Request TGS tickets for SPNs.")
+
+        alpaca_row = {
+            "text": "### Instruction:\nCheck TLS ciphers\n### Input:\nport 443\n### Response:\nUse nmap --script ssl-enum-ciphers."
+        }
+        s2 = normalize_cybersec_record(alpaca_row)
+        self.assertIsNotNone(s2)
+        assert s2 is not None
+        self.assertIn("port 443", s2.user)
+        self.assertIn("ssl-enum-ciphers", s2.assistant)
+
+        cfg = PipelineConfig.from_yaml(_ROOT / "configs" / "dataset_config.yaml")
+        self.assertEqual(len(cfg.cybersec_data_files), 3)
+        self.assertIn("220426-CyberSec-Dataset_escaped.jsonl", cfg.cybersec_data_files)
+
 
 class TestCleaningAndAST(unittest.TestCase):
     def setUp(self) -> None:

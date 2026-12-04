@@ -132,6 +132,13 @@ class PipelineConfig:
 
     cybersec_dataset_id: str = "Vyber07/cyber-security"
     cybersec_split: str = "test"
+    cybersec_data_files: list[str] = field(
+        default_factory=lambda: [
+            "220426-CyberSec-Dataset_escaped.jsonl",
+            "vulnerability-intelligence/Cybersecurity-ShareGPT.jsonl",
+            "code_train_no_reasoning.jsonl",
+        ]
+    )
     magicoder_dataset_id: str = "ise-uiuc/Magicoder-OSS-Instruct-75K"
     magicoder_split: str = "train"
     magicoder_lang: str = "python"
@@ -175,6 +182,9 @@ class PipelineConfig:
             output_dir=str(raw.get("output_dir", defaults.output_dir)),
             cybersec_dataset_id=str(cyber_cfg.get("id", defaults.cybersec_dataset_id)),
             cybersec_split=str(cyber_cfg.get("split", defaults.cybersec_split)),
+            cybersec_data_files=[
+                str(f) for f in cyber_cfg.get("data_files", defaults.cybersec_data_files)
+            ],
             magicoder_dataset_id=str(magi_cfg.get("id", defaults.magicoder_dataset_id)),
             magicoder_split=str(magi_cfg.get("split", defaults.magicoder_split)),
             magicoder_lang=str(magi_cfg.get("lang", defaults.magicoder_lang)),
@@ -208,6 +218,7 @@ class PipelineConfig:
                 "cybersec": {
                     "id": self.cybersec_dataset_id,
                     "split": self.cybersec_split,
+                    "data_files": list(self.cybersec_data_files),
                 },
                 "magicoder": {
                     "id": self.magicoder_dataset_id,

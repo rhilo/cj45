@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from pathlib import Path
+import re
+from typing import Any, Iterator
 
 from cyberllm.preprocess.schema import PipelineConfig, Sample
 
@@ -16,6 +19,17 @@ _SINGLE_TURN_KEY_PAIRS: tuple[tuple[str, str], ...] = (
     ("question", "answer"),
     ("user", "assistant"),
     ("query", "response"),
+    ("input", "output"),
+    ("problem", "solution"),
+)
+
+_CHATML_BLOCK_RE = re.compile(
+    r"<\|im_start\|>\s*(system|user|assistant)\s*\n(.*?)(?:<\|im_end\|>|$)",
+    re.DOTALL | re.IGNORECASE,
+)
+_ALPACA_TEXT_RE = re.compile(
+    r"###\s*Instruction:\s*(.*?)\s*(?:###\s*Input:\s*(.*?)\s*)?###\s*Response:\s*(.*)",
+    re.DOTALL | re.IGNORECASE,
 )
 
 
@@ -63,6 +77,27 @@ def _extract_turn_pairs(items: Any) -> list[tuple[str, str]]:
     return pairs
 
 
+def _extract_from_formatted_text(text: str) -> list[tuple[str, str]]:
+    """Parse pre-formatted ChatML or Alpaca strings stored in a 'text' column."""
+    if "<|im_start|>" in text:
+        items = [
+            {"role": m.group(1).lower(), "content": m.group(2).strip()}
+            for m in _CHATML_BLOCK_RE.finditer(text)
+        ]
+        pairs = _extract_turn_pairs(items)
+        if pairs:
+            return pairs
+    m_alpaca = _ALPACA_TEXT_RE.search(text)
+    if m_alpaca:
+        inst = _clean_text(m_alpaca.group(1))
+        inp = _clean_text(m_alpaca.group(2))
+        resp = _clean_text(m_alpaca.group(3))
+        if inst and resp:
+            user = f"{inst}\n\n{inp}" if inp else inst
+            return [(user, resp)]
+    return []
+
+
 def normalize_cybersec_record(row: dict[str, Any]) -> Sample | None:
     """Normalize any supported Vyber07/cyber-security record layout into a Sample."""
     if not isinstance(row, dict):
@@ -86,6 +121,11 @@ def normalize_cybersec_record(row: dict[str, Any]) -> Sample | None:
                         u_text = f"{u_text}\n\n{extra_in}"
                 turns = [(u_text, a_text)]
                 break
+
+    if not turns:
+        raw_text = _clean_text(row.get("text"))
+        if raw_text:
+            turns = _extract_from_formatted_text(raw_text)
 
     if not turns:
         return None
@@ -201,17 +241,76 @@ def normalize_source_rows(
     return samples, raw_count, len(samples)
 
 
+def _iter_hf_jsonl_files(dataset_id: str, data_files: list[str]) -> Iterator[dict[str, Any]]:
+    """Download explicit JSON/JSONL files via huggingface_hub and stream rows without PyArrow schema clashes."""
+    try:
+        from huggingface_hub import hf_hub_download  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "The 'huggingface_hub' package is required to download dataset files."
+        ) from exc
+
+    for fname in data_files:
+        print(f"Downloading {dataset_id}/{fname}...", flush=True)
+        try:
+            local_path = Path(
+                hf_hub_download(repo_id=dataset_id, filename=fname, repo_type="dataset")
+            )
+        except Exception as exc:
+            msg = str(exc)
+            if any(tok in msg.lower() for tok in ("gated", "401", "403", "token", "authenticated")):
+                raise RuntimeError(
+                    f"Failed to download gated file '{fname}' from '{dataset_id}'. "
+                    "Accept the dataset terms on Hugging Face and save HF_TOKEN in Tab 2 (Setup)."
+                ) from exc
+            raise RuntimeError(
+                f"Failed to download '{fname}' from '{dataset_id}': {msg}"
+            ) from exc
+
+        if local_path.suffix.lower() == ".jsonl":
+            with local_path.open("r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    try:
+                        obj = json.loads(stripped)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(obj, dict):
+                        yield obj
+        else:
+            try:
+                payload = json.loads(local_path.read_text(encoding="utf-8", errors="replace"))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, list):
+                for obj in payload:
+                    if isinstance(obj, dict):
+                        yield obj
+            elif isinstance(payload, dict):
+                yield payload
+
+
 def load_raw_datasets(
     config: PipelineConfig,
     max_rows_per_source: int | None = None,
 ) -> tuple[list[Sample], list[Sample], dict[str, int]]:
     """Load and normalize Cybersec and Python datasets from Hugging Face."""
-    cyber_ds = _load_hf_split(config.cybersec_dataset_id, config.cybersec_split)
+    if config.cybersec_data_files:
+        cyber_rows: Any = _iter_hf_jsonl_files(
+            config.cybersec_dataset_id, config.cybersec_data_files
+        )
+        cyber_split_label = ",".join(config.cybersec_data_files)
+    else:
+        cyber_rows = _load_hf_split(config.cybersec_dataset_id, config.cybersec_split)
+        cyber_split_label = config.cybersec_split
+
     cyber_samples, cyber_raw, cyber_norm = normalize_source_rows(
-        cyber_ds,
+        cyber_rows,
         normalize_cybersec_record,
         dataset_id=config.cybersec_dataset_id,
-        split=config.cybersec_split,
+        split=cyber_split_label,
         max_rows_per_source=max_rows_per_source,
     )
 

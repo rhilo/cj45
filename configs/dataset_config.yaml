@@ -18,6 +18,7 @@ datasets:
   cybersec:
     id: "Vyber07/cyber-security"
     split: "test"
+    data_files: ["220426-CyberSec-Dataset_escaped.jsonl", "vulnerability-intelligence/Cybersecurity-ShareGPT.jsonl", "code_train_no_reasoning.jsonl"]
   magicoder:
     id: "ise-uiuc/Magicoder-OSS-Instruct-75K"
     split: "train"
