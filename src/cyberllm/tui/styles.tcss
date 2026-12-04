@@ -1,23 +1,26 @@
+/* High-contrast jet-black theme tuned for both TrueColor and 256-color terminals (macOS Terminal.app + tmux). */
+
 Screen {
-    background: #0b0f17;
-    color: #e2e8f0;
+    background: #000000;
+    color: #ffffff;
 }
 
 Header {
-    background: #111827;
-    color: #38bdf8;
+    background: #080808;
+    color: #00d7ff;
     text-style: bold;
 }
 
 Footer {
-    background: #111827;
-    color: #94a3b8;
+    background: #080808;
+    color: #d0d0d0;
 }
 
 #gpu-bar {
     height: 3;
-    background: #111827;
-    border: round #1e293b;
+    background: #080808;
+    color: #ffffff;
+    border: round #00afd7;
     padding: 0 1;
     margin: 0 1;
 }
@@ -25,44 +28,48 @@ Footer {
 TabbedContent {
     height: 1fr;
     margin: 0 1;
+    background: #000000;
 }
 
 TabPane {
     padding: 1 0 0 0;
+    background: #000000;
 }
 
 Tabs {
-    background: #0f172a;
+    background: #080808;
 }
 
 Tab {
-    color: #94a3b8;
+    color: #bcbcbc;
+    background: #080808;
     padding: 0 2;
 }
 
 Tab:hover {
-    color: #e2e8f0;
-    background: #1e293b;
+    color: #ffffff;
+    background: #1c1c1c;
 }
 
 Tab.-active {
-    color: #38bdf8;
-    background: #111827;
+    color: #000000;
+    background: #00d7ff;
     text-style: bold;
 }
 
 .panel {
-    background: #111827;
-    border: round #1e293b;
+    background: #000000;
+    color: #ffffff;
+    border: round #5f87af;
     padding: 1;
 }
 
 .panel:focus-within {
-    border: round #38bdf8;
+    border: round #00d7ff;
 }
 
 .section-title {
-    color: #38bdf8;
+    color: #00d7ff;
     text-style: bold;
     margin: 0 0 1 0;
 }
@@ -75,32 +82,39 @@ Tab.-active {
 .stage-card {
     width: 1fr;
     height: 5;
-    background: #111827;
-    border: round #1e293b;
+    background: #080808;
+    color: #e4e4e4;
+    border: round #585858;
     padding: 0 1;
     margin: 0 1 0 0;
     content-align: center middle;
 }
 
 .stage-card:hover {
-    border: round #38bdf8;
-    background: #162033;
+    border: round #00d7ff;
+    background: #121212;
+    color: #ffffff;
 }
 
 .stage-done {
-    border: round #34d399;
-    color: #34d399;
+    border: round #00ff87;
+    color: #00ff87;
+    background: #001a0f;
+    text-style: bold;
 }
 
 .stage-running {
-    border: round #38bdf8;
-    color: #38bdf8;
-    background: #122138;
+    border: round #00d7ff;
+    color: #00ffff;
+    background: #002030;
+    text-style: bold;
 }
 
 .stage-error {
-    border: round #fb7185;
-    color: #fb7185;
+    border: round #ff5f87;
+    color: #ff5f87;
+    background: #26000a;
+    text-style: bold;
 }
 
 .action-bar {
@@ -111,53 +125,75 @@ Tab.-active {
 Button {
     margin: 0 1 0 0;
     min-width: 14;
-    background: #1e293b;
-    color: #e2e8f0;
-    border: none;
+    background: #262626;
+    color: #ffffff;
+    border: tall #585858;
+    text-style: bold;
 }
 
 Button:hover {
-    background: #334155;
+    background: #3a3a3a;
+    color: #ffffff;
+    border: tall #00d7ff;
+}
+
+Button:focus {
+    background: #303030;
+    color: #ffffff;
+    border: tall #00ffff;
+    text-style: bold underline;
 }
 
 Button.primary {
-    background: #0284c7;
-    color: #f8fafc;
+    background: #005faf;
+    color: #ffffff;
+    border: tall #00afff;
     text-style: bold;
 }
 
-Button.primary:hover {
-    background: #0ea5e9;
+Button.primary:hover, Button.primary:focus {
+    background: #0087d7;
+    color: #ffffff;
+    border: tall #ffffff;
 }
 
 Button.success {
-    background: #059669;
-    color: #f8fafc;
+    background: #00875f;
+    color: #ffffff;
+    border: tall #00ff87;
     text-style: bold;
 }
 
-Button.success:hover {
-    background: #10b981;
+Button.success:hover, Button.success:focus {
+    background: #00af5f;
+    color: #ffffff;
+    border: tall #ffffff;
 }
 
 Button.danger {
-    background: #be123c;
-    color: #f8fafc;
+    background: #af002a;
+    color: #ffffff;
+    border: tall #ff5f87;
     text-style: bold;
 }
 
-Button.danger:hover {
-    background: #e11d48;
+Button.danger:hover, Button.danger:focus {
+    background: #d7003a;
+    color: #ffffff;
+    border: tall #ffffff;
 }
 
 Button.accent {
-    background: #6d28d9;
-    color: #f8fafc;
+    background: #5f00af;
+    color: #ffffff;
+    border: tall #af87ff;
     text-style: bold;
 }
 
-Button.accent:hover {
-    background: #7c3aed;
+Button.accent:hover, Button.accent:focus {
+    background: #8700d7;
+    color: #ffffff;
+    border: tall #ffffff;
 }
 
 #charts-grid {
@@ -170,13 +206,14 @@ Button.accent:hover {
 
 .chart-card {
     height: 100%;
-    background: #0f172a;
-    border: round #1e293b;
+    background: #000000;
+    color: #ffffff;
+    border: round #5f87af;
     padding: 0 1;
 }
 
 .chart-card:hover {
-    border: round #38bdf8;
+    border: round #00d7ff;
 }
 
 #dashboard-bottom {
@@ -196,15 +233,28 @@ Button.accent:hover {
 }
 
 DataTable {
-    background: #0f172a;
+    background: #000000;
+    color: #ffffff;
     height: 1fr;
 }
 
+DataTable > .datatable--header {
+    background: #1c1c1c;
+    color: #00d7ff;
+    text-style: bold;
+}
+
+DataTable > .datatable--cursor {
+    background: #005faf;
+    color: #ffffff;
+    text-style: bold;
+}
+
 RichLog {
-    background: #090d14;
-    color: #cbd5e1;
+    background: #000000;
+    color: #e4e4e4;
     height: 1fr;
-    border: round #1e293b;
+    border: round #444444;
     padding: 0 1;
 }
 
@@ -226,8 +276,8 @@ RichLog {
 }
 
 .compact-label {
-    width: 11;
-    color: #cbd5e1;
+    width: 13;
+    color: #e4e4e4;
     padding: 1 1 0 0;
 }
 
@@ -249,26 +299,27 @@ RichLog {
 }
 
 .preset-card {
-    background: #111827;
-    border: round #1e293b;
+    background: #080808;
+    color: #ffffff;
+    border: round #585858;
     padding: 1;
     height: 100%;
 }
 
 .preset-card:hover {
-    border: round #a78bfa;
+    border: round #af87ff;
 }
 
 .preset-fits {
-    border: round #34d399;
+    border: round #00ff87;
 }
 
 .preset-tight {
-    border: round #fbbf24;
+    border: round #ffd700;
 }
 
 .preset-oom {
-    border: round #fb7185;
+    border: round #ff5f87;
 }
 
 #configs-scroll {
@@ -292,19 +343,20 @@ RichLog {
 
 .field-label {
     width: 24;
-    color: #cbd5e1;
+    color: #e4e4e4;
     padding: 1 1 0 0;
 }
 
 Input {
     width: 1fr;
-    background: #0f172a;
-    border: round #334155;
-    color: #f8fafc;
+    background: #0a0a0a;
+    border: round #5f87af;
+    color: #ffffff;
 }
 
 Input:focus {
-    border: round #38bdf8;
+    border: round #00ffff;
+    background: #121212;
 }
 
 Select {
@@ -317,8 +369,9 @@ Switch {
 
 #vram-fit-banner {
     height: 3;
-    background: #0f172a;
-    border: round #1e293b;
+    background: #080808;
+    color: #ffffff;
+    border: round #00d7ff;
     padding: 0 1;
     margin: 0 0 1 0;
     content-align: left middle;
@@ -341,25 +394,26 @@ Switch {
 
 QuitConfirmScreen {
     align: center middle;
-    background: #0b0f17 75%;
+    background: #000000 80%;
 }
 
 #quit-dialog {
     width: 68;
     height: auto;
-    background: #111827;
-    border: round #38bdf8;
+    background: #080808;
+    color: #ffffff;
+    border: round #00d7ff;
     padding: 1 2;
 }
 
 #quit-title {
-    color: #fbbf24;
+    color: #ffd700;
     text-style: bold;
     margin: 0 0 1 0;
 }
 
 #quit-body {
-    color: #e2e8f0;
+    color: #ffffff;
     margin: 0 0 1 0;
 }
 

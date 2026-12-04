@@ -46,6 +46,7 @@ from cyberllm.paths import resolve_live_log_path, resolve_workspace_path, to_wor
 from cyberllm.preprocess.schema import PipelineConfig
 from cyberllm.train.config import TrainConfig, apply_preset
 from cyberllm.train.metrics import MetricsLogReader
+from cyberllm.tui.braille_graph import detect_ascii_mode
 from cyberllm.tui.jobs import JobManager, JobState, LogFileTailer
 from cyberllm.tui.provision import (
     RuntimePaths,
@@ -68,10 +69,10 @@ from cyberllm.tui.widgets import (
     StageClicked,
 )
 
-_LOSS_PALETTE = ("#fb7185", "#fb923c", "#fbbf24", "#34d399")
-_METRIC_PALETTE = ("#c084fc", "#818cf8", "#38bdf8", "#34d399")
-_GPU_PALETTE = ("#fb7185", "#fbbf24", "#34d399", "#22d3ee")
-_VRAM_PALETTE = ("#f472b6", "#a78bfa", "#60a5fa", "#34d399")
+_LOSS_PALETTE = ("#ff5f87", "#ffaf00", "#ffd700", "#00ff87")
+_METRIC_PALETTE = ("#af87ff", "#8787ff", "#00d7ff", "#00ff87")
+_GPU_PALETTE = ("#ff5f87", "#ffd700", "#00ff87", "#00ffff")
+_VRAM_PALETTE = ("#ff5faf", "#af87ff", "#5fafff", "#00ff87")
 
 
 def _select_options(values: list[tuple[str, str]], current: str) -> list[tuple[str, str]]:
@@ -130,6 +131,7 @@ class CyberLLMApp(App[None]):
         Binding("6", "switch_tab('tab-eval-export')", "Eval/Export"),
         Binding("r", "refresh_all", "Refresh"),
         Binding("s", "save_configs", "Save Configs"),
+        Binding("a", "toggle_ascii", "ASCII/UTF8"),
         Binding("x", "stop_active_job", "Stop Job"),
         Binding("q", "quit", "Quit"),
     ]
@@ -182,6 +184,7 @@ class CyberLLMApp(App[None]):
         self._loss_window_idx = 0
         self._metric_modes = ("tok_s", "grad_norm", "lr")
         self._metric_idx = 0
+        self.ascii_mode = detect_ascii_mode()
 
     def _resolve_path(self, raw: str | Path) -> Path:
         return resolve_workspace_path(raw, workspace_dir=self.paths.workspace_dir)
@@ -479,7 +482,9 @@ class CyberLLMApp(App[None]):
             self.launch_provisioning(force_reinstall=False)
         elif is_full_stack_ready(self.env_status):
             self.state.set_stage_status("setup", "done")
-            self.query_one("#stepper-row", PipelineStepper).refresh_statuses(self.state.stage_status)
+            self.query_one("#stepper-row", PipelineStepper).refresh_statuses(
+            self.state.stage_status, ascii_mode=self.ascii_mode
+        )
 
         self.set_interval(0.75, self._poll_telemetry)
 
@@ -514,7 +519,9 @@ class CyberLLMApp(App[None]):
             if stg in self.state.stage_status:
                 self.state.stage_status[stg] = st_val
         self.state.active_stage = job.current_stage if job.status == "running" else None
-        self.query_one("#stepper-row", PipelineStepper).refresh_statuses(self.state.stage_status)
+        self.query_one("#stepper-row", PipelineStepper).refresh_statuses(
+            self.state.stage_status, ascii_mode=self.ascii_mode
+        )
 
         if "setup" in job.stages:
             prog = self.query_one("#setup-progress", ProgressBar)
@@ -587,10 +594,15 @@ class CyberLLMApp(App[None]):
         self.state.ingest_gpu(snap.primary_gpu)
 
         bar = self.query_one("#gpu-bar", GpuTelemetryBar)
-        bar.update_telemetry(snap, self.state.active_stage, self.train_cfg.model_name)
+        bar.update_telemetry(
+            snap, self.state.active_stage, self.train_cfg.model_name, ascii_mode=self.ascii_mode
+        )
 
         hw_tbl = self.query_one("#hw-table", DataTable)
         hw_tbl.clear()
+        deg = "C" if self.ascii_mode else "°C"
+        ok_sym = "OK" if self.ascii_mode else "✓"
+        no_sym = "NO" if self.ascii_mode else "✗"
         if snap.gpus:
             for g in snap.gpus:
                 hw_tbl.add_row(
@@ -598,11 +610,11 @@ class CyberLLMApp(App[None]):
                     g.name,
                     f"{g.vram_used_gb:.1f} / {g.vram_total_gb:.0f} GB",
                     f"{g.gpu_util_pct:.0f}%",
-                    f"{g.temp_c:.0f}°C",
+                    f"{g.temp_c:.0f}{deg}",
                     f"{g.power_w:.0f}/{g.power_limit_w:.0f}W",
                     f"{g.sm_clock_mhz}MHz",
                     g.driver_version,
-                    f"sm_{g.compute_cap.replace('.', '')} {'✓' if g.bf16_supported else '✗'}",
+                    f"sm_{g.compute_cap.replace('.', '')} {ok_sym if g.bf16_supported else no_sym}",
                 )
         else:
             hw_tbl.add_row("-", "No NVIDIA GPU detected (CPU/macOS preview mode)", "-", "-", "-", "-", "-", "-", "-")
@@ -658,7 +670,9 @@ class CyberLLMApp(App[None]):
 
         if is_full_stack_ready(status):
             self.state.set_stage_status("setup", "done")
-            self.query_one("#stepper-row", PipelineStepper).refresh_statuses(self.state.stage_status)
+            self.query_one("#stepper-row", PipelineStepper).refresh_statuses(
+            self.state.stage_status, ascii_mode=self.ascii_mode
+        )
 
     def _populate_config_widgets(self) -> None:
         self.query_one("#cfg-ds-target", Input).value = str(self.dataset_cfg.target_per_domain)
@@ -830,6 +844,7 @@ class CyberLLMApp(App[None]):
             second_series=eval_series,
             title=f"Loss [{win_lbl}] (click: zoom)",
             footer_meta=f"{eta_txt}step {self.state.current_step}/{self.state.max_steps} | ep {self.state.current_epoch:.2f}",
+            ascii_mode=self.ascii_mode,
         )
 
         mode = self._metric_modes[self._metric_idx]
@@ -848,9 +863,11 @@ class CyberLLMApp(App[None]):
             title=m_title,
             unit=m_unit,
             footer_meta=f"samples={len(m_series)} | logging_steps={self.train_cfg.logging_steps}",
+            ascii_mode=self.ascii_mode,
         )
 
         gpu = self.sys_snapshot.primary_gpu
+        deg = "C" if self.ascii_mode else "°C"
         self.query_one("#chart-gpu-util", BrailleChartWidget).set_data(
             list(self.state.gpu_util_history),
             title="GPU Utilization %",
@@ -858,10 +875,11 @@ class CyberLLMApp(App[None]):
             y_min=0.0,
             y_max=100.0,
             footer_meta=(
-                f"{gpu.power_w:.0f}W | {gpu.temp_c:.0f}°C | {gpu.sm_clock_mhz} MHz"
+                f"{gpu.power_w:.0f}W | {gpu.temp_c:.0f}{deg} | {gpu.sm_clock_mhz} MHz"
                 if gpu
                 else "No GPU telemetry"
             ),
+            ascii_mode=self.ascii_mode,
         )
 
         vram_max = gpu.vram_total_gb if gpu and gpu.vram_total_gb > 0 else 24.0
@@ -876,6 +894,7 @@ class CyberLLMApp(App[None]):
                 if gpu
                 else "CPU preview"
             ),
+            ascii_mode=self.ascii_mode,
         )
 
     def _load_existing_reports(self) -> None:
@@ -921,6 +940,8 @@ class CyberLLMApp(App[None]):
         eval_file = out_dir / "eval_report.json"
         eval_tbl = self.query_one("#eval-table", DataTable)
         eval_tbl.clear()
+        ok_sym = "OK" if self.ascii_mode else "✓"
+        no_sym = "FAIL" if self.ascii_mode else "✗"
         if eval_file.exists():
             try:
                 er = json.loads(eval_file.read_text(encoding="utf-8"))
@@ -928,9 +949,9 @@ class CyberLLMApp(App[None]):
                     eval_tbl.add_row(
                         str(row.get("id")),
                         str(row.get("domain")),
-                        "✓" if row.get("stopped_on_eos") else "✗",
-                        "✓" if row.get("refusal_free") else "✗",
-                        "-" if row.get("python_ast_valid") is None else ("✓" if row.get("python_ast_valid") else "✗"),
+                        ok_sym if row.get("stopped_on_eos") else no_sym,
+                        ok_sym if row.get("refusal_free") else no_sym,
+                        "-" if row.get("python_ast_valid") is None else (ok_sym if row.get("python_ast_valid") else no_sym),
                         str(row.get("tokens_per_sec")),
                     )
                 self.state.set_stage_status("eval", "done")
@@ -950,7 +971,9 @@ class CyberLLMApp(App[None]):
         else:
             exp_log.write(f"No export_report.json yet at {exp_file}")
 
-        self.query_one("#stepper-row", PipelineStepper).refresh_statuses(self.state.stage_status)
+        self.query_one("#stepper-row", PipelineStepper).refresh_statuses(
+            self.state.stage_status, ascii_mode=self.ascii_mode
+        )
 
     def _target_python(self) -> str:
         if self.paths.venv_python.exists():
@@ -1066,6 +1089,17 @@ class CyberLLMApp(App[None]):
 
     def action_save_configs(self) -> None:
         self._save_both_configs()
+
+    async def action_toggle_ascii(self) -> None:
+        self.ascii_mode = not self.ascii_mode
+        self.query_one("#stepper-row", PipelineStepper).refresh_statuses(
+            self.state.stage_status, ascii_mode=self.ascii_mode
+        )
+        await self._refresh_hardware()
+        self._load_existing_reports()
+        self._redraw_charts()
+        mode_lbl = "Pure ASCII (SSH/tmux safe)" if self.ascii_mode else "Unicode Braille"
+        self.notify(f"Switched renderer -> {mode_lbl}")
 
     def action_stop_active_job(self) -> None:
         if self.job_manager.stop_active():

@@ -303,7 +303,29 @@ def _keep_only_text_column(ds: Any) -> Any:
     return ds.remove_columns(drop_cols) if drop_cols else ds
 
 
-def train_bf16_lora(config: TrainConfig) -> dict[str, Any]:
+def find_latest_checkpoint(out_dir: Path) -> Path | None:
+    """Locate the most recent Trainer checkpoint-* directory across local NVMe and out_dir."""
+    roots = [local_posix_cache_root() / "checkpoints", out_dir / "checkpoints"]
+    candidates: list[tuple[float, Path]] = []
+    for root in roots:
+        if not root.exists():
+            continue
+        for p in root.rglob("checkpoint-*"):
+            if p.is_dir() and (p / "trainer_state.json").exists():
+                try:
+                    candidates.append((p.stat().st_mtime, p))
+                except OSError:
+                    continue
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1]
+
+
+def train_bf16_lora(
+    config: TrainConfig,
+    resume_from_checkpoint: str | None = None,
+) -> dict[str, Any]:
     """Train a Qwen3.5 -Base model with full BF16 Unsloth LoRA."""
     config.validate()
 
@@ -544,7 +566,11 @@ def train_bf16_lora(config: TrainConfig) -> dict[str, Any]:
             flush=True,
         )
         t0 = time.time()
-        train_result = trainer.train()
+        if resume_from_checkpoint:
+            print(f"Resuming BF16 LoRA training from checkpoint: {resume_from_checkpoint}", flush=True)
+            train_result = trainer.train(resume_from_checkpoint=resume_from_checkpoint)
+        else:
+            train_result = trainer.train()
         elapsed_s = round(time.time() - t0, 2)
     finally:
         live_writer.close()
@@ -592,6 +618,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output-dir", type=str, default=None)
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--metrics-log", type=str, default=None)
+    parser.add_argument("--resume-from-checkpoint", type=str, default=None)
+    parser.add_argument(
+        "--resume-latest",
+        action="store_true",
+        help="Automatically resume from the most recent checkpoint-* directory.",
+    )
     return parser.parse_args(argv)
 
 
@@ -609,7 +641,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.metrics_log is not None:
         cfg.metrics_log_path = args.metrics_log
 
-    train_bf16_lora(cfg)
+    resume_ckpt = args.resume_from_checkpoint
+    if args.resume_latest and not resume_ckpt:
+        found = find_latest_checkpoint(resolve_workspace_path(cfg.output_dir))
+        if found is None:
+            raise FileNotFoundError("No previous checkpoint-* directory found to resume from.")
+        resume_ckpt = str(found)
+
+    train_bf16_lora(cfg, resume_from_checkpoint=resume_ckpt)
     return 0
 
 

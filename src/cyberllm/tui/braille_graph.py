@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import locale
+import os
+import sys
 from typing import Any
 
 # Standard Unicode Braille dot layout per 2x4 cell:
@@ -18,12 +21,28 @@ _BRAILLE_BITS: tuple[tuple[int, int], ...] = (
 )
 
 _DEFAULT_PALETTE: tuple[str, ...] = (
-    "#fb7185",
-    "#fbbf24",
-    "#34d399",
-    "#38bdf8",
-    "#60a5fa",
+    "#ff5f87",
+    "#ffd700",
+    "#00ff87",
+    "#00d7ff",
+    "#5fafd7",
 )
+
+
+def detect_ascii_mode() -> bool:
+    """Return True when terminal/SSH/tmux is likely to mangle Unicode Braille into '_'."""
+    forced = os.environ.get("CYBERLLM_ASCII", "").strip().lower()
+    if forced in ("1", "true", "yes", "on"):
+        return True
+    if forced in ("0", "false", "no", "off"):
+        return False
+    # RunPod ssh.runpod.io proxy + container tmux routinely turns non-ASCII UTF-8 into '_'
+    if os.environ.get("RUNPOD_POD_ID"):
+        return True
+    enc = (getattr(sys.stdout, "encoding", None) or locale.getpreferredencoding(False) or "").lower()
+    if "utf" not in enc:
+        return True
+    return False
 
 
 def _resample(series: list[float], target_len: int) -> list[float]:
@@ -171,11 +190,53 @@ def _format_num(val: float, unit: str = "") -> str:
     return f"{s}{unit}"
 
 
-def render_meter_bar(pct: float, width: int = 16) -> str:
-    """Render a smooth horizontal percentage meter bar."""
+def render_ascii_series(
+    series: list[float],
+    width: int,
+    height: int,
+    y_min: float | None = None,
+    y_max: float | None = None,
+    fill: bool = True,
+    second_series: list[float | None] | None = None,
+) -> tuple[list[str], float, float]:
+    """Render a crisp 100% pure-ASCII time-series plot (zero '_' corruption on SSH/tmux)."""
+    w = max(4, int(width))
+    h = max(2, int(height))
+    if not series:
+        lo = 0.0 if y_min is None else y_min
+        hi = 1.0 if y_max is None else y_max
+        return [" " * w for _ in range(h)], lo, hi
+
+    lo, hi = _compute_bounds(series, second_series, y_min, y_max)
+    grid = [[" "] * w for _ in range(h)]
+    sampled = _resample(series, w)
+
+    for x, val in enumerate(sampled):
+        y = _value_to_py(val, lo, hi, h)
+        grid[y][x] = "#" if fill else "*"
+        if fill:
+            for yf in range(y + 1, h):
+                grid[yf][x] = ":"
+
+    if second_series:
+        sec_pts = _resample_optional(second_series, w)
+        for x, sval in enumerate(sec_pts):
+            if sval is None:
+                continue
+            y = _value_to_py(sval, lo, hi, h)
+            grid[y][x] = "+"
+
+    return ["".join(r) for r in grid], lo, hi
+
+
+def render_meter_bar(pct: float, width: int = 16, ascii_mode: bool = False) -> str:
+    """Render a horizontal percentage meter bar (Unicode or clean pure-ASCII)."""
     clamped = max(0.0, min(100.0, pct))
     filled = int(round((clamped / 100.0) * width))
-    return ("━" * filled) + ("░" * max(0, width - filled))
+    empty = max(0, width - filled)
+    if ascii_mode:
+        return "[" + ("#" * filled) + ("-" * empty) + "]"
+    return ("━" * filled) + ("░" * empty)
 
 
 def render_colored_braille_rich(
@@ -191,41 +252,54 @@ def render_colored_braille_rich(
     second_series: list[float | None] | None = None,
     second_label: str = "",
     footer_meta: str = "",
+    ascii_mode: bool = False,
 ) -> Any:
-    """Render a btop-style colored Braille graph as a Rich Text renderable."""
+    """Render a high-contrast btop-style Braille or pure-ASCII graph as a Rich Text renderable."""
     from rich.text import Text  # type: ignore
 
     axis_w = 8
     plot_w = max(8, width - axis_w - 2)
     plot_h = max(3, height - (2 if footer_meta else 1))
 
-    rows, lo, hi = render_braille_series(
-        series=series,
-        width=plot_w,
-        height=plot_h,
-        y_min=y_min,
-        y_max=y_max,
-        fill=fill,
-        second_series=second_series,
-    )
+    if ascii_mode:
+        rows, lo, hi = render_ascii_series(
+            series=series,
+            width=plot_w,
+            height=plot_h,
+            y_min=y_min,
+            y_max=y_max,
+            fill=fill,
+            second_series=second_series,
+        )
+    else:
+        rows, lo, hi = render_braille_series(
+            series=series,
+            width=plot_w,
+            height=plot_h,
+            y_min=y_min,
+            y_max=y_max,
+            fill=fill,
+            second_series=second_series,
+        )
 
+    sep = "|" if ascii_mode else "│"
     out = Text()
-    out.append(f" {title}", style="bold #38bdf8")
+    out.append(f" {title}", style="bold #00d7ff")
     if series:
         cur = _format_num(series[-1], unit)
         s_min = _format_num(min(series), unit)
         s_max = _format_num(max(series), unit)
-        out.append(f"  cur:{cur}", style="bold #e2e8f0")
-        out.append(f"  min:{s_min} max:{s_max}", style="#94a3b8")
+        out.append(f"  cur:{cur}", style="bold #ffffff")
+        out.append(f"  min:{s_min} max:{s_max}", style="#c6c6c6")
     else:
-        out.append("  waiting for data...", style="italic #64748b")
+        out.append("  waiting for data...", style="italic #9e9e9e")
 
     if second_series and second_label:
         sec_vals = [v for v in second_series if v is not None]
         if sec_vals:
             out.append(
-                f"  │ {second_label}:{_format_num(sec_vals[-1], unit)}",
-                style="bold #fbbf24",
+                f"  {sep} {second_label}:{_format_num(sec_vals[-1], unit)}",
+                style="bold #ffd700",
             )
     out.append("\n")
 
@@ -246,12 +320,12 @@ def render_colored_braille_rich(
         color_idx = min(pal_len - 1, int((r_idx / max(1, plot_h - 1)) * (pal_len - 1)))
         color = palette[color_idx]
 
-        out.append(f"{tick:>{axis_w}} │", style="#64748b")
-        out.append(row_str, style=color)
+        out.append(f"{tick:>{axis_w}} {sep}", style="#9e9e9e")
+        out.append(row_str, style=f"bold {color}")
         if r_idx < plot_h - 1 or footer_meta:
             out.append("\n")
 
     if footer_meta:
-        out.append(f" {footer_meta}", style="#94a3b8")
+        out.append(f" {footer_meta}", style="#c6c6c6")
 
     return out

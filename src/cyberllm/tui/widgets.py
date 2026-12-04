@@ -46,42 +46,51 @@ class GpuTelemetryBar(Static):
         sys_snap: SystemSnapshot,
         active_stage: str | None,
         model_name: str,
+        ascii_mode: bool = False,
     ) -> None:
         gpu = sys_snap.primary_gpu
+        sep = "|" if ascii_mode else "│"
+        deg = "C" if ascii_mode else "°C"
         line = Text()
-        line.append(" CYBERLLM ", style="bold #0b0f17 on #38bdf8")
-        line.append(f" {model_name} ", style="bold #a78bfa")
+        line.append(" CYBERLLM ", style="bold #000000 on #00d7ff")
+        line.append(f" {model_name} ", style="bold #af87ff")
 
         if gpu is not None and gpu.available:
-            bf16_badge = "BF16 ✓" if gpu.bf16_supported else "NO-BF16"
-            bf16_style = "bold #34d399" if gpu.bf16_supported else "bold #fb7185"
-            line.append(f"│ {gpu.name} ", style="bold #e2e8f0")
-            line.append(f"(drv {gpu.driver_version}, sm_{gpu.compute_cap.replace('.', '')} ", style="#94a3b8")
+            bf16_badge = (
+                ("BF16 OK" if ascii_mode else "BF16 ✓")
+                if gpu.bf16_supported
+                else "NO-BF16"
+            )
+            bf16_style = "bold #00ff87" if gpu.bf16_supported else "bold #ff5f87"
+            line.append(f"{sep} {gpu.name} ", style="bold #ffffff")
+            line.append(f"(drv {gpu.driver_version}, sm_{gpu.compute_cap.replace('.', '')} ", style="#c6c6c6")
             line.append(bf16_badge, style=bf16_style)
-            line.append(") ", style="#94a3b8")
+            line.append(") ", style="#c6c6c6")
 
-            vram_bar = render_meter_bar(gpu.vram_pct, width=14)
-            vram_color = "#fb7185" if gpu.vram_pct > 90 else ("#fbbf24" if gpu.vram_pct > 75 else "#34d399")
-            line.append("│ VRAM ", style="#94a3b8")
-            line.append(vram_bar, style=vram_color)
-            line.append(f" {gpu.vram_used_gb:.1f}/{gpu.vram_total_gb:.0f}GB ({gpu.vram_pct:.0f}%) ", style="bold #e2e8f0")
+            vram_bar = render_meter_bar(gpu.vram_pct, width=12, ascii_mode=ascii_mode)
+            vram_color = "#ff5f87" if gpu.vram_pct > 90 else ("#ffd700" if gpu.vram_pct > 75 else "#00ff87")
+            line.append(f"{sep} VRAM ", style="#c6c6c6")
+            line.append(vram_bar, style=f"bold {vram_color}")
+            line.append(f" {gpu.vram_used_gb:.1f}/{gpu.vram_total_gb:.0f}GB ({gpu.vram_pct:.0f}%) ", style="bold #ffffff")
 
-            util_color = "#34d399" if gpu.gpu_util_pct >= 50 else "#38bdf8"
-            line.append("│ GPU ", style="#94a3b8")
+            util_color = "#00ff87" if gpu.gpu_util_pct >= 50 else "#00d7ff"
+            line.append(f"{sep} GPU ", style="#c6c6c6")
             line.append(f"{gpu.gpu_util_pct:.0f}% ", style=f"bold {util_color}")
-            line.append(f"{gpu.power_w:.0f}W {gpu.temp_c:.0f}°C ", style="#cbd5e1")
+            line.append(f"{gpu.power_w:.0f}W {gpu.temp_c:.0f}{deg} ", style="#ffffff")
         else:
-            line.append("│ GPU: None / CPU Preview (macOS or no NVIDIA driver) ", style="bold #fbbf24")
+            line.append(f"{sep} GPU: None / CPU Preview ", style="bold #ffd700")
 
         line.append(
-            f"│ RAM {sys_snap.ram_used_gb:.0f}/{sys_snap.ram_total_gb:.0f}GB "
-            f"│ DiskFree {sys_snap.disk_free_gb:.0f}GB ",
-            style="#94a3b8",
+            f"{sep} RAM {sys_snap.ram_used_gb:.0f}/{sys_snap.ram_total_gb:.0f}GB "
+            f"{sep} DiskFree {sys_snap.disk_free_gb:.0f}GB ",
+            style="#c6c6c6",
         )
         if active_stage:
-            line.append(f"│ ● {STAGE_LABELS.get(active_stage, active_stage).upper()} ", style="bold #38bdf8")
+            dot = "*" if ascii_mode else "●"
+            line.append(f"{sep} {dot} {STAGE_LABELS.get(active_stage, active_stage).upper()} ", style="bold #00ffff")
         else:
-            line.append("│ ○ IDLE ", style="#64748b")
+            dot = "-" if ascii_mode else "○"
+            line.append(f"{sep} {dot} IDLE ", style="#9e9e9e")
 
         self.update(line)
 
@@ -95,14 +104,13 @@ class StageCard(Static):
         self.index = index
         self.set_status("idle")
 
-    def set_status(self, status: str) -> None:
-        icon_map = {
-            "idle": "○",
-            "running": "●",
-            "done": "✓",
-            "error": "✗",
-        }
-        icon = icon_map.get(status, "○")
+    def set_status(self, status: str, ascii_mode: bool = False) -> None:
+        icon_map = (
+            {"idle": "-", "running": "*", "done": "OK", "error": "ERR"}
+            if ascii_mode
+            else {"idle": "○", "running": "●", "done": "✓", "error": "✗"}
+        )
+        icon = icon_map.get(status, "-" if ascii_mode else "○")
         label = STAGE_LABELS.get(self.stage_id, self.stage_id)
         self.remove_class("stage-done", "stage-running", "stage-error")
         if status == "done":
@@ -111,7 +119,7 @@ class StageCard(Static):
             self.add_class("stage-running")
         elif status == "error":
             self.add_class("stage-error")
-        self.update(f"{self.index}. {label}\n{icon} {status.upper()}")
+        self.update(f"{self.index}. {label}\n[{icon}] {status.upper()}" if ascii_mode else f"{self.index}. {label}\n{icon} {status.upper()}")
 
     def on_click(self) -> None:
         self.post_message(StageClicked(self.stage_id))
@@ -124,10 +132,10 @@ class PipelineStepper(Horizontal):
         for idx, stage_id in enumerate(STAGE_ORDER, start=1):
             yield StageCard(stage_id, idx)
 
-    def refresh_statuses(self, status_map: dict[str, str]) -> None:
+    def refresh_statuses(self, status_map: dict[str, str], ascii_mode: bool = False) -> None:
         for stage_id in STAGE_ORDER:
             card = self.query_one(f"#stage-card-{stage_id}", StageCard)
-            card.set_status(status_map.get(stage_id, "idle"))
+            card.set_status(status_map.get(stage_id, "idle"), ascii_mode=ascii_mode)
 
 
 class BrailleChartWidget(Static):
@@ -156,6 +164,7 @@ class BrailleChartWidget(Static):
         self._series: list[float] = []
         self._second_series: list[float | None] | None = None
         self._footer_meta = ""
+        self.ascii_mode = False
 
     def set_data(
         self,
@@ -166,6 +175,7 @@ class BrailleChartWidget(Static):
         unit: str | None = None,
         y_min: float | None = None,
         y_max: float | None = None,
+        ascii_mode: bool | None = None,
     ) -> None:
         self._series = list(series)
         self._second_series = list(second_series) if second_series is not None else None
@@ -177,6 +187,8 @@ class BrailleChartWidget(Static):
         if y_min is not None or y_max is not None:
             self.y_min = y_min
             self.y_max = y_max
+        if ascii_mode is not None:
+            self.ascii_mode = ascii_mode
         self.redraw()
 
     def redraw(self) -> None:
@@ -195,6 +207,7 @@ class BrailleChartWidget(Static):
             second_series=self._second_series,
             second_label=self.second_label,
             footer_meta=self._footer_meta,
+            ascii_mode=self.ascii_mode,
         )
         self.update(rendered)
 
@@ -223,15 +236,15 @@ class PresetCard(Vertical):
     def compose(self) -> ComposeResult:
         p = self.preset
         badge_color = {
-            "FITS": "#34d399",
-            "TIGHT": "#fbbf24",
-            "OOM": "#fb7185",
-            "CPU": "#38bdf8",
-        }.get(p.fit_status, "#94a3b8")
+            "FITS": "#00ff87",
+            "TIGHT": "#ffd700",
+            "OOM": "#ff5f87",
+            "CPU": "#00d7ff",
+        }.get(p.fit_status, "#c6c6c6")
 
         header = Text()
-        header.append(f"{p.label}\n", style="bold #e2e8f0")
-        header.append(f"{p.model_name}", style="bold #a78bfa")
+        header.append(f"{p.label}\n", style="bold #ffffff")
+        header.append(f"{p.model_name}", style="bold #af87ff")
         header.append(f"  [{p.fit_status} ~{p.estimated_vram_gb:.1f} GB]", style=f"bold {badge_color}")
         yield Static(header)
         yield Static(
