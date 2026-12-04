@@ -161,11 +161,28 @@ class TestBrailleGraphAndState(unittest.TestCase):
 
     def test_eperm_chmod_and_hardlink_fallbacks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            old_ws = os.environ.get("CYBERLLM_WORKSPACE")
-            old_tok = os.environ.pop("HF_TOKEN", None)
-            old_link = os.environ.pop("UV_LINK_MODE", None)
-            old_venv = os.environ.pop("CYBERLLM_VENV", None)
+            tracked_vars = (
+                "CYBERLLM_WORKSPACE",
+                "HF_TOKEN",
+                "UV_LINK_MODE",
+                "CYBERLLM_VENV",
+                "UV_CACHE_DIR",
+                "UV_PYTHON_INSTALL_DIR",
+                "PIP_CACHE_DIR",
+                "TORCH_EXTENSIONS_DIR",
+                "TMPDIR",
+            )
+            saved_env = {k: os.environ.get(k) for k in tracked_vars}
             os.environ["CYBERLLM_WORKSPACE"] = tmp
+            os.environ.pop("HF_TOKEN", None)
+            os.environ.pop("UV_LINK_MODE", None)
+            # Simulate RunPod image pre-setting cache env vars inside the no-chmod /workspace mount
+            os.environ["CYBERLLM_VENV"] = str(Path(tmp) / ".venv")
+            os.environ["UV_CACHE_DIR"] = str(Path(tmp) / ".cache" / "uv")
+            os.environ["UV_PYTHON_INSTALL_DIR"] = str(Path(tmp) / ".cache" / "uv-python")
+            os.environ["PIP_CACHE_DIR"] = str(Path(tmp) / ".cache" / "pip")
+            os.environ["TORCH_EXTENSIONS_DIR"] = str(Path(tmp) / ".cache" / "torch_extensions")
+            os.environ["TMPDIR"] = str(Path(tmp) / "tmp")
             try:
                 eperm = PermissionError(errno.EPERM, "Operation not permitted")
                 with (
@@ -183,24 +200,19 @@ class TestBrailleGraphAndState(unittest.TestCase):
                     self.assertEqual(paths.logs_dir, Path(tmp).resolve() / "logs")
 
                     env_map = build_cache_env(paths)
+                    self.assertEqual(env_map["UV_CACHE_DIR"], str(expected_local / "uv"))
                     self.assertEqual(env_map["UV_LINK_MODE"], "copy")
+                    self.assertEqual(env_map["TMPDIR"], "/tmp")
 
                     tok_file = save_hf_token(paths, "hf_eperm_test_token")
                     self.assertTrue(tok_file.exists())
                     self.assertTrue(has_hf_token(paths))
             finally:
-                if old_ws is None:
-                    os.environ.pop("CYBERLLM_WORKSPACE", None)
-                else:
-                    os.environ["CYBERLLM_WORKSPACE"] = old_ws
-                if old_tok is not None:
-                    os.environ["HF_TOKEN"] = old_tok
-                else:
-                    os.environ.pop("HF_TOKEN", None)
-                if old_link is not None:
-                    os.environ["UV_LINK_MODE"] = old_link
-                if old_venv is not None:
-                    os.environ["CYBERLLM_VENV"] = old_venv
+                for k, v in saved_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
     def test_log_tailer_large_cr_progress_and_detached_job_lifecycle(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

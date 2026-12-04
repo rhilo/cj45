@@ -97,22 +97,28 @@ def _same_filesystem(a: Path, b: Path) -> bool:
         return False
 
 
+def _resolve_posix_dir(env_var: str, fallback: Path) -> Path:
+    """Use env_var if set AND its filesystem supports chmod; otherwise fall back to POSIX local disk."""
+    raw = os.environ.get(env_var)
+    if raw:
+        candidate = Path(raw)
+        if _dir_supports_chmod(candidate):
+            return candidate
+    return fallback
+
+
 def resolve_runtime_paths(repo_dir: Path) -> RuntimePaths:
     """Pick persistent /workspace on RunPod pods or repo-local dirs on macOS/Linux."""
     workspace = resolve_workspace_dir(repo_dir)
     posix_ok = _dir_supports_chmod(workspace)
-    env_venv = os.environ.get("CYBERLLM_VENV")
 
     cache_dir = workspace / ".cache"
     # Wheel/archive extraction (uv, pip, uv-python) and compiled .so extensions call chmod;
-    # move them to local POSIX disk when /workspace rejects chmod, keeping HF weights & outputs on /workspace.
+    # override even pre-set container env vars (e.g. UV_CACHE_DIR=/workspace/.cache/uv) when
+    # their target mount rejects chmod, while keeping HF weights & outputs on /workspace.
     exec_cache_root = cache_dir if posix_ok else (Path.home() / ".cache" / "cyberllm")
-    if env_venv:
-        venv_dir = Path(env_venv)
-    elif posix_ok:
-        venv_dir = workspace / ".venv"
-    else:
-        venv_dir = exec_cache_root / "venv"
+    default_venv = (workspace / ".venv") if posix_ok else (exec_cache_root / "venv")
+    venv_dir = _resolve_posix_dir("CYBERLLM_VENV", default_venv)
 
     bin_py = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     hf_home = Path(os.environ.get("HF_HOME", str(cache_dir / "huggingface")))
@@ -122,31 +128,31 @@ def resolve_runtime_paths(repo_dir: Path) -> RuntimePaths:
         venv_dir=venv_dir,
         venv_python=bin_py,
         cache_dir=cache_dir,
-        uv_cache_dir=Path(os.environ.get("UV_CACHE_DIR", str(exec_cache_root / "uv"))),
-        uv_python_dir=Path(
-            os.environ.get("UV_PYTHON_INSTALL_DIR", str(exec_cache_root / "uv-python"))
-        ),
+        uv_cache_dir=_resolve_posix_dir("UV_CACHE_DIR", exec_cache_root / "uv"),
+        uv_python_dir=_resolve_posix_dir("UV_PYTHON_INSTALL_DIR", exec_cache_root / "uv-python"),
         hf_home=hf_home,
         hf_token_path=hf_home / "token",
-        torch_extensions_dir=Path(
-            os.environ.get("TORCH_EXTENSIONS_DIR", str(exec_cache_root / "torch_extensions"))
+        torch_extensions_dir=_resolve_posix_dir(
+            "TORCH_EXTENSIONS_DIR", exec_cache_root / "torch_extensions"
         ),
-        pip_cache_dir=Path(os.environ.get("PIP_CACHE_DIR", str(exec_cache_root / "pip"))),
+        pip_cache_dir=_resolve_posix_dir("PIP_CACHE_DIR", exec_cache_root / "pip"),
         logs_dir=workspace / "logs",
         env_file=workspace / ".env.sh",
     )
 
 
 def build_cache_env(paths: RuntimePaths) -> dict[str, str]:
-    """Environment variables ensuring persistent Python/wheels on /workspace and fast HF pulls."""
-    link_mode = os.environ.get("UV_LINK_MODE")
-    if not link_mode:
-        can_hardlink = _same_filesystem(paths.uv_cache_dir, paths.venv_dir) and _dir_supports_hardlink(
-            paths.uv_cache_dir
-        )
+    """Environment variables ensuring POSIX-safe caches and fast HF pulls."""
+    can_hardlink = _same_filesystem(paths.uv_cache_dir, paths.venv_dir) and _dir_supports_hardlink(
+        paths.uv_cache_dir
+    )
+    requested_link_mode = os.environ.get("UV_LINK_MODE")
+    if requested_link_mode and (requested_link_mode != "hardlink" or can_hardlink):
+        link_mode = requested_link_mode
+    else:
         link_mode = "hardlink" if can_hardlink else "copy"
 
-    return {
+    env: dict[str, str] = {
         "UV_CACHE_DIR": str(paths.uv_cache_dir),
         "UV_PYTHON_INSTALL_DIR": str(paths.uv_python_dir),
         "UV_LINK_MODE": link_mode,
@@ -155,6 +161,23 @@ def build_cache_env(paths: RuntimePaths) -> dict[str, str]:
         "TORCH_EXTENSIONS_DIR": str(paths.torch_extensions_dir),
         "PIP_CACHE_DIR": str(paths.pip_cache_dir),
     }
+
+    # Guard against container-preset TMPDIR / XDG / Triton / TorchInductor caches pointing to a no-chmod mount
+    raw_tmp = os.environ.get("TMPDIR")
+    if raw_tmp and not _dir_supports_chmod(Path(raw_tmp)):
+        env["TMPDIR"] = "/tmp"
+    exec_root = paths.uv_cache_dir.parent
+    raw_xdg = os.environ.get("XDG_CACHE_HOME")
+    if raw_xdg and not _dir_supports_chmod(Path(raw_xdg)):
+        env["XDG_CACHE_HOME"] = str(exec_root)
+    raw_triton = os.environ.get("TRITON_CACHE_DIR")
+    if raw_triton and not _dir_supports_chmod(Path(raw_triton)):
+        env["TRITON_CACHE_DIR"] = str(exec_root / "triton")
+    raw_inductor = os.environ.get("TORCHINDUCTOR_CACHE_DIR")
+    if raw_inductor and not _dir_supports_chmod(Path(raw_inductor)):
+        env["TORCHINDUCTOR_CACHE_DIR"] = str(exec_root / "torchinductor")
+
+    return env
 
 
 def build_job_env(paths: RuntimePaths) -> dict[str, str]:
