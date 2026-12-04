@@ -1,0 +1,27 @@
+model_name: "Qwen/Qwen3.5-2B-Base"
+max_seq_length: 4096
+target_per_domain: 30000
+magicoder_python_share: 0.68
+val_ratio: 0.02
+seed: 3407
+simhash_max_hamming: 3
+diversity_band_ratio: 0.15
+max_topic_share: 0.25
+oversample_factor_for_tokenizer: 1.20
+min_user_chars: 15
+max_user_chars: 6000
+min_assistant_chars: 60
+max_assistant_chars: 14000
+output_dir: "data/cyberllm_qwen35_2b"
+
+datasets:
+  cybersec:
+    id: "Vyber07/cyber-security"
+    split: "test"
+  magicoder:
+    id: "ise-uiuc/Magicoder-OSS-Instruct-75K"
+    split: "train"
+    lang: "python"
+  python_alpaca:
+    id: "Vezora/Tested-143k-Python-Alpaca"
+    split: "train"

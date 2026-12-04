@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cyberllm"
+version = "0.1.0"
+description = "Unfiltered cybersecurity + Python LLM fine-tuning pipeline on Qwen3.5-Base (BF16)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "datasets>=3.0.0",
+    "pyarrow>=17.0.0",
+    "pyyaml>=6.0",
+    "transformers>=5.0.0",
+    "tqdm>=4.66.0",
+    "huggingface-hub>=0.26.0",
+    "hf-transfer>=0.1.8",
+    "textual>=1.0.0",
+    "rich>=13.9.0",
+]
+
+[project.optional-dependencies]
+gpu = [
+    "unsloth",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+cyberllm-tui = "cyberllm.tui.app:main"
+cyberllm-preprocess = "cyberllm.preprocess.pipeline:main"
+cyberllm-train = "cyberllm.train.trainer:main"
+cyberllm-eval = "cyberllm.train.evaluate:main"
+cyberllm-export = "cyberllm.train.export:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

@@ -1,0 +1,458 @@
+"""Environment inspection and uv-powered self-provisioning for CyberLLM."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import importlib.metadata
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from typing import Any
+
+from cyberllm.hardware.gpu import query_nvidia_gpus
+from cyberllm.paths import resolve_workspace_dir
+
+
+@dataclass(slots=True)
+class RuntimePaths:
+    """Resolved workspace, virtual environment, and persistent cache locations."""
+
+    workspace_dir: Path
+    venv_dir: Path
+    venv_python: Path
+    cache_dir: Path
+    uv_cache_dir: Path
+    uv_python_dir: Path
+    hf_home: Path
+    hf_token_path: Path
+    torch_extensions_dir: Path
+    pip_cache_dir: Path
+    logs_dir: Path
+    env_file: Path
+
+
+@dataclass(slots=True)
+class ProvisionStep:
+    """Single provisioning command executed with live stdout/stderr streaming."""
+
+    step_id: str
+    label: str
+    command: list[str]
+    env_overrides: dict[str, str]
+    optional: bool = False
+    description: str = ""
+
+
+def resolve_runtime_paths(repo_dir: Path) -> RuntimePaths:
+    """Pick persistent /workspace on RunPod pods or repo-local dirs on macOS/Linux."""
+    workspace = resolve_workspace_dir(repo_dir)
+    env_venv = os.environ.get("CYBERLLM_VENV")
+    venv_dir = Path(env_venv) if env_venv else (workspace / ".venv")
+
+    bin_py = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    cache_dir = workspace / ".cache"
+    hf_home = Path(os.environ.get("HF_HOME", str(cache_dir / "huggingface")))
+
+    return RuntimePaths(
+        workspace_dir=workspace,
+        venv_dir=venv_dir,
+        venv_python=bin_py,
+        cache_dir=cache_dir,
+        uv_cache_dir=Path(os.environ.get("UV_CACHE_DIR", str(cache_dir / "uv"))),
+        uv_python_dir=Path(
+            os.environ.get("UV_PYTHON_INSTALL_DIR", str(cache_dir / "uv-python"))
+        ),
+        hf_home=hf_home,
+        hf_token_path=hf_home / "token",
+        torch_extensions_dir=Path(
+            os.environ.get("TORCH_EXTENSIONS_DIR", str(cache_dir / "torch_extensions"))
+        ),
+        pip_cache_dir=Path(os.environ.get("PIP_CACHE_DIR", str(cache_dir / "pip"))),
+        logs_dir=workspace / "logs",
+        env_file=workspace / ".env.sh",
+    )
+
+
+def build_cache_env(paths: RuntimePaths) -> dict[str, str]:
+    """Environment variables ensuring persistent Python/wheels on /workspace and fast HF pulls."""
+    return {
+        "UV_CACHE_DIR": str(paths.uv_cache_dir),
+        "UV_PYTHON_INSTALL_DIR": str(paths.uv_python_dir),
+        "UV_LINK_MODE": os.environ.get("UV_LINK_MODE", "hardlink"),
+        "HF_HOME": str(paths.hf_home),
+        "HF_HUB_ENABLE_HF_TRANSFER": "1",
+        "TORCH_EXTENSIONS_DIR": str(paths.torch_extensions_dir),
+        "PIP_CACHE_DIR": str(paths.pip_cache_dir),
+    }
+
+
+def build_job_env(paths: RuntimePaths) -> dict[str, str]:
+    """Environment variables for child data/training jobs (disables tqdm \\r progress noise)."""
+    env = build_cache_env(paths)
+    env.update(
+        {
+            "TQDM_DISABLE": "1",
+            "HF_HUB_DISABLE_PROGRESS_BARS": "1",
+            "DATASETS_DISABLE_PROGRESS_BARS": "1",
+        }
+    )
+    return env
+
+
+def is_running_in_venv(venv_dir: Path) -> bool:
+    """Detect whether the current interpreter's sys.prefix matches venv_dir (symlink-safe)."""
+    try:
+        return Path(sys.prefix).resolve() == venv_dir.resolve()
+    except OSError:
+        return False
+
+
+def has_hf_token(paths: RuntimePaths | None = None) -> bool:
+    """Return True if an HF token is set in env or saved on disk."""
+    if os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN"):
+        return True
+    if paths is not None and paths.hf_token_path.exists():
+        return bool(paths.hf_token_path.read_text(encoding="utf-8").strip())
+    default_tok = Path.home() / ".cache" / "huggingface" / "token"
+    if default_tok.exists():
+        return bool(default_tok.read_text(encoding="utf-8").strip())
+    return False
+
+
+def save_hf_token(paths: RuntimePaths, token: str) -> Path:
+    """Persist HF token cleanly to $HF_HOME/token (0600) so huggingface_hub reads it automatically."""
+    cleaned = token.strip()
+    if not cleaned:
+        raise ValueError("HF token cannot be empty.")
+    paths.hf_home.mkdir(parents=True, exist_ok=True)
+    paths.hf_token_path.write_text(cleaned + "\n", encoding="utf-8")
+    os.chmod(paths.hf_token_path, 0o600)
+    os.environ["HF_TOKEN"] = cleaned
+    return paths.hf_token_path
+
+
+def write_env_file(paths: RuntimePaths) -> Path:
+    """Write persistent .env.sh in workspace_dir without touching stored HF token files."""
+    paths.workspace_dir.mkdir(parents=True, exist_ok=True)
+    for d in (
+        paths.cache_dir,
+        paths.uv_cache_dir,
+        paths.uv_python_dir,
+        paths.hf_home,
+        paths.torch_extensions_dir,
+        paths.pip_cache_dir,
+        paths.logs_dir,
+    ):
+        d.mkdir(parents=True, exist_ok=True)
+
+    env_map = build_cache_env(paths)
+    lines = ["# Auto-generated by cyberllm tui/setup"]
+    for k, v in env_map.items():
+        lines.append(f'export {k}="{v}"')
+    lines.extend(
+        [
+            f'if [ -f "{paths.venv_dir / "bin" / "activate"}" ]; then',
+            f'    source "{paths.venv_dir / "bin" / "activate"}"',
+            "fi",
+            "",
+        ]
+    )
+    paths.env_file.write_text("\n".join(lines), encoding="utf-8")
+    return paths.env_file
+
+
+def _pkg_version(dist_name: str, module_name: str) -> tuple[bool, str | None]:
+    if importlib.util.find_spec(module_name) is None:
+        return False, None
+    try:
+        return True, importlib.metadata.version(dist_name)
+    except importlib.metadata.PackageNotFoundError:
+        return True, "installed"
+
+
+def find_uv_binary() -> str | None:
+    """Locate uv on PATH or standard Astral installer paths."""
+    found = shutil.which("uv")
+    if found:
+        return found
+    for candidate in (
+        Path.home() / ".local" / "bin" / "uv",
+        Path.home() / ".cargo" / "bin" / "uv",
+        Path("/usr/local/bin/uv"),
+    ):
+        if candidate.exists() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _nvidia_capabilities() -> tuple[bool, bool]:
+    gpus = query_nvidia_gpus(timeout_s=1.0)
+    if not gpus:
+        return False, False
+    return True, any(g.bf16_supported for g in gpus)
+
+
+def _probe_current_python(paths: RuntimePaths | None = None) -> dict[str, Any]:
+    """Inspect active Python packages via importlib ONLY (never imports torch inside TUI)."""
+    pkgs: dict[str, dict[str, Any]] = {}
+    targets = (
+        ("textual", "textual", "textual"),
+        ("rich", "rich", "rich"),
+        ("pyyaml", "PyYAML", "yaml"),
+        ("torch", "torch", "torch"),
+        ("unsloth", "unsloth", "unsloth"),
+        ("transformers", "transformers", "transformers"),
+        ("trl", "trl", "trl"),
+        ("datasets", "datasets", "datasets"),
+        ("pyarrow", "pyarrow", "pyarrow"),
+        ("hf_transfer", "hf_transfer", "hf_transfer"),
+        ("cyberllm", "cyberllm", "cyberllm"),
+    )
+    for key, dist, mod in targets:
+        ok, ver = _pkg_version(dist, mod)
+        pkgs[key] = {"installed": ok, "version": ver}
+
+    tf_ver = pkgs["transformers"]["version"] or ""
+    tf_v5 = False
+    if tf_ver:
+        try:
+            tf_v5 = int(tf_ver.split(".", 1)[0]) >= 5
+        except ValueError:
+            tf_v5 = False
+
+    cuda_ok, bf16_ok = _nvidia_capabilities()
+    venv_active = (
+        is_running_in_venv(paths.venv_dir)
+        if paths is not None
+        else (sys.prefix != sys.base_prefix)
+    )
+
+    return {
+        "python": sys.executable,
+        "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        "venv_active": venv_active,
+        "uv_available": bool(find_uv_binary()),
+        "tmux_available": bool(shutil.which("tmux")),
+        "hf_token_set": has_hf_token(paths),
+        "cuda_available": cuda_ok,
+        "bf16_supported": bf16_ok,
+        "transformers_v5_plus": tf_v5,
+        "packages": pkgs,
+    }
+
+
+def check_environment_status(
+    python_exe: str | None = None,
+    paths: RuntimePaths | None = None,
+) -> dict[str, Any]:
+    """Inspect active or target Python interpreter packages without importing CUDA/torch."""
+    same_interpreter = not python_exe or (
+        Path(python_exe).parent.resolve() == Path(sys.executable).parent.resolve()
+        and Path(python_exe).name == Path(sys.executable).name
+    )
+    if same_interpreter:
+        return _probe_current_python(paths)
+
+    target = Path(python_exe)
+    if not target.exists():
+        return {
+            "python": str(target),
+            "python_version": None,
+            "venv_active": False,
+            "uv_available": bool(find_uv_binary()),
+            "tmux_available": bool(shutil.which("tmux")),
+            "hf_token_set": has_hf_token(paths),
+            "cuda_available": False,
+            "bf16_supported": False,
+            "transformers_v5_plus": False,
+            "packages": {},
+        }
+
+    probe_code = (
+        "import json, sys, importlib.util, importlib.metadata; "
+        "t=[('textual','textual','textual'),('rich','rich','rich'),('pyyaml','PyYAML','yaml'),"
+        "('torch','torch','torch'),('unsloth','unsloth','unsloth'),('transformers','transformers','transformers'),"
+        "('trl','trl','trl'),('datasets','datasets','datasets'),('pyarrow','pyarrow','pyarrow'),"
+        "('hf_transfer','hf_transfer','hf_transfer'),('cyberllm','cyberllm','cyberllm')]; "
+        "pkgs={}; "
+        "\nfor k,d,m in t:\n"
+        " ok=importlib.util.find_spec(m) is not None\n"
+        " v=None\n"
+        " if ok:\n"
+        "  try: v=importlib.metadata.version(d)\n"
+        "  except Exception: v='installed'\n"
+        " pkgs[k]={'installed':ok,'version':v}\n"
+        "pyver=f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}'\n"
+        "print(json.dumps({'python':sys.executable,'python_version':pyver,'venv_active':sys.prefix!=sys.base_prefix,'packages':pkgs}))"
+    )
+    try:
+        proc = subprocess.run(
+            [str(target), "-c", probe_code],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            data = json.loads(proc.stdout.strip())
+            tf_ver = data.get("packages", {}).get("transformers", {}).get("version") or ""
+            tf_v5 = False
+            if tf_ver:
+                try:
+                    tf_v5 = int(tf_ver.split(".", 1)[0]) >= 5
+                except ValueError:
+                    tf_v5 = False
+            cuda_ok, bf16_ok = _nvidia_capabilities()
+            data["uv_available"] = bool(find_uv_binary())
+            data["tmux_available"] = bool(shutil.which("tmux"))
+            data["hf_token_set"] = has_hf_token(paths)
+            data["cuda_available"] = cuda_ok
+            data["bf16_supported"] = bf16_ok
+            data["transformers_v5_plus"] = tf_v5
+            return data
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        pass
+    return _probe_current_python(paths)
+
+
+def is_full_stack_ready(status: dict[str, Any]) -> bool:
+    """Return True when all runtime data/training/TUI dependencies are installed."""
+    pkgs = status.get("packages", {})
+    required = ("textual", "rich", "pyyaml", "torch", "unsloth", "transformers", "datasets", "pyarrow")
+    return all(bool(pkgs.get(name, {}).get("installed")) for name in required)
+
+
+def build_provision_plan(
+    paths: RuntimePaths,
+    repo_dir: Path,
+    status: dict[str, Any],
+    force_reinstall: bool = False,
+) -> list[ProvisionStep]:
+    """Construct minimal, fast uv provisioning steps for the Pod/workspace."""
+    env_overrides = build_cache_env(paths)
+    extra_bins = [str(Path.home() / ".local" / "bin"), str(Path.home() / ".cargo" / "bin")]
+    cur_path = os.environ.get("PATH", "")
+    missing_bins = [b for b in extra_bins if b not in cur_path.split(os.pathsep)]
+    if missing_bins:
+        env_overrides["PATH"] = os.pathsep.join([*missing_bins, cur_path]) if cur_path else os.pathsep.join(missing_bins)
+    uv_bin = find_uv_binary() or "uv"
+    pkgs = status.get("packages", {})
+    steps: list[ProvisionStep] = []
+    reinstall_flag = ["--reinstall"] if force_reinstall else []
+
+    if not find_uv_binary():
+        steps.append(
+            ProvisionStep(
+                step_id="install_uv",
+                label="Install Astral uv package manager",
+                command=["bash", "-lc", "curl -LsSf https://astral.sh/uv/install.sh | sh"],
+                env_overrides=env_overrides,
+                description="Fast parallel wheel resolver and hardlink cache.",
+            )
+        )
+
+    if not paths.venv_python.exists():
+        steps.append(
+            ProvisionStep(
+                step_id="create_venv",
+                label=f"Create Python 3.12 venv at {paths.venv_dir}",
+                command=[uv_bin, "venv", str(paths.venv_dir), "--python", "3.12", "--seed"],
+                env_overrides=env_overrides,
+                description="Persistent virtual environment.",
+            )
+        )
+
+    need_unsloth = force_reinstall or not (
+        pkgs.get("unsloth", {}).get("installed") and pkgs.get("torch", {}).get("installed")
+    )
+    if need_unsloth:
+        steps.append(
+            ProvisionStep(
+                step_id="install_unsloth",
+                label="Install Unsloth + auto-detected PyTorch CUDA backend",
+                command=[
+                    uv_bin,
+                    "pip",
+                    "install",
+                    "--python",
+                    str(paths.venv_python),
+                    *reinstall_flag,
+                    "unsloth",
+                    "--torch-backend=auto",
+                ],
+                env_overrides=env_overrides,
+                description="Fused Gated DeltaNet kernels & BF16 LoRA backend.",
+            )
+        )
+
+    data_pkgs = ("datasets", "pyarrow", "pyyaml", "tqdm", "hf_transfer", "textual", "rich", "pytest")
+    missing_data = [
+        p for p in data_pkgs if force_reinstall or not pkgs.get(p, {}).get("installed")
+    ]
+    if missing_data or force_reinstall:
+        steps.append(
+            ProvisionStep(
+                step_id="install_stack",
+                label="Install Hugging Face data, Parquet, TUI, and test stack",
+                command=[
+                    uv_bin,
+                    "pip",
+                    "install",
+                    "--python",
+                    str(paths.venv_python),
+                    *reinstall_flag,
+                    *data_pkgs,
+                ],
+                env_overrides=env_overrides,
+                description="datasets, pyarrow, pyyaml, tqdm, hf_transfer, textual, rich, pytest.",
+            )
+        )
+
+    if (repo_dir / "pyproject.toml").exists() and (
+        force_reinstall or not pkgs.get("cyberllm", {}).get("installed")
+    ):
+        steps.append(
+            ProvisionStep(
+                step_id="install_editable",
+                label="Install cyberllm editable package",
+                command=[
+                    uv_bin,
+                    "pip",
+                    "install",
+                    "--python",
+                    str(paths.venv_python),
+                    *reinstall_flag,
+                    "-e",
+                    str(repo_dir),
+                    "--no-deps",
+                ],
+                env_overrides=env_overrides,
+                description="Expose cyberllm-tui / preprocess / train / eval / export CLI.",
+            )
+        )
+
+    steps.append(
+        ProvisionStep(
+            step_id="verify_stack",
+            label="Verify Unsloth, CUDA, BF16, and transformers",
+            command=[
+                str(paths.venv_python),
+                "-c",
+                (
+                    "from unsloth import FastLanguageModel; "
+                    "import torch, transformers; "
+                    "c=torch.cuda.is_available(); "
+                    "b=torch.cuda.is_bf16_supported() if c else False; "
+                    "g=torch.cuda.get_device_name(0) if c else 'CPU'; "
+                    "print(f'VERIFY OK | torch={torch.__version__} | cuda={c} ({g}) | bf16={b} | transformers={transformers.__version__}')"
+                ),
+            ],
+            env_overrides=env_overrides,
+            description="Final import and hardware sanity check.",
+        )
+    )
+    return steps
