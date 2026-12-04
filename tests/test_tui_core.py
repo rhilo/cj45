@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -10,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _ROOT = Path(__file__).resolve().parent.parent
 _SRC = _ROOT / "src"
@@ -156,6 +158,44 @@ class TestBrailleGraphAndState(unittest.TestCase):
                     os.environ["HF_TOKEN"] = old_tok
                 else:
                     os.environ.pop("HF_TOKEN", None)
+
+    def test_eperm_chmod_and_hardlink_fallbacks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_ws = os.environ.get("CYBERLLM_WORKSPACE")
+            old_tok = os.environ.pop("HF_TOKEN", None)
+            old_link = os.environ.pop("UV_LINK_MODE", None)
+            old_venv = os.environ.pop("CYBERLLM_VENV", None)
+            os.environ["CYBERLLM_WORKSPACE"] = tmp
+            try:
+                eperm = PermissionError(errno.EPERM, "Operation not permitted")
+                with (
+                    mock.patch("cyberllm.tui.provision.os.chmod", side_effect=eperm),
+                    mock.patch("cyberllm.tui.provision.os.link", side_effect=eperm),
+                ):
+                    paths = resolve_runtime_paths(Path(tmp))
+                    self.assertNotEqual(paths.venv_dir, Path(tmp) / ".venv")
+                    self.assertEqual(paths.venv_dir, Path.home() / ".cache" / "cyberllm-venv")
+                    self.assertEqual(paths.hf_home, Path(tmp).resolve() / ".cache" / "huggingface")
+
+                    env_map = build_cache_env(paths)
+                    self.assertEqual(env_map["UV_LINK_MODE"], "copy")
+
+                    tok_file = save_hf_token(paths, "hf_eperm_test_token")
+                    self.assertTrue(tok_file.exists())
+                    self.assertTrue(has_hf_token(paths))
+            finally:
+                if old_ws is None:
+                    os.environ.pop("CYBERLLM_WORKSPACE", None)
+                else:
+                    os.environ["CYBERLLM_WORKSPACE"] = old_ws
+                if old_tok is not None:
+                    os.environ["HF_TOKEN"] = old_tok
+                else:
+                    os.environ.pop("HF_TOKEN", None)
+                if old_link is not None:
+                    os.environ["UV_LINK_MODE"] = old_link
+                if old_venv is not None:
+                    os.environ["CYBERLLM_VENV"] = old_venv
 
     def test_log_tailer_large_cr_progress_and_detached_job_lifecycle(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

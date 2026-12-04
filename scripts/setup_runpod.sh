@@ -11,13 +11,29 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 WORKSPACE_DIR="${WORKSPACE_DIR:-/workspace}"
-VENV_DIR="${VENV_DIR:-${WORKSPACE_DIR}/.venv}"
 PYTHON_VERSION="${PYTHON_VERSION:-3.12}"
+
+mkdir -p "${WORKSPACE_DIR}"
+PROBE_FILE="${WORKSPACE_DIR}/.cyberllm_chmod_probe_$$"
+CHMOD_OK=1
+if ! (touch "${PROBE_FILE}" 2>/dev/null && chmod 600 "${PROBE_FILE}" 2>/dev/null); then
+    CHMOD_OK=0
+fi
+rm -f "${PROBE_FILE}" 2>/dev/null || true
+
+if [ "${CHMOD_OK}" -eq 1 ]; then
+    VENV_DIR="${VENV_DIR:-${WORKSPACE_DIR}/.venv}"
+    DEFAULT_LINK_MODE="hardlink"
+else
+    echo "Warning: ${WORKSPACE_DIR} disallows POSIX chmod; placing venv on local container disk and using UV_LINK_MODE=copy."
+    VENV_DIR="${VENV_DIR:-${HOME}/.cache/cyberllm-venv}"
+    DEFAULT_LINK_MODE="copy"
+fi
 
 CACHE_ROOT="${WORKSPACE_DIR}/.cache"
 export UV_CACHE_DIR="${UV_CACHE_DIR:-${CACHE_ROOT}/uv}"
 export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-${CACHE_ROOT}/uv-python}"
-export UV_LINK_MODE="${UV_LINK_MODE:-hardlink}"
+export UV_LINK_MODE="${UV_LINK_MODE:-${DEFAULT_LINK_MODE}}"
 export HF_HOME="${HF_HOME:-${CACHE_ROOT}/huggingface}"
 export HF_HUB_ENABLE_HF_TRANSFER="${HF_HUB_ENABLE_HF_TRANSFER:-1}"
 export TORCH_EXTENSIONS_DIR="${TORCH_EXTENSIONS_DIR:-${CACHE_ROOT}/torch_extensions}"

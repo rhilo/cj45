@@ -1160,7 +1160,7 @@ class CyberLLMApp(App[None]):
                 tok_path = save_hf_token(self.paths, token)
                 self.query_one("#input-hf-token", Input).value = ""
                 await self._refresh_env_status()
-                self.notify(f"Saved HF token cleanly to {tok_path} (chmod 600).")
+                self.notify(f"Saved HF token cleanly to {tok_path}.")
             else:
                 self.notify("Paste a Hugging Face token first.", severity="warning")
         elif bid == "btn-hw-refresh":

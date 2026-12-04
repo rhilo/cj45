@@ -47,11 +47,67 @@ class ProvisionStep:
     description: str = ""
 
 
+def _existing_anchor(path: Path) -> Path:
+    cur = path
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
+    return cur
+
+
+def _dir_supports_chmod(directory: Path) -> bool:
+    """Return True if directory allows POSIX chmod (False on restricted network/FUSE mounts)."""
+    anchor = _existing_anchor(directory)
+    probe = anchor / f".cyberllm_chmod_probe_{os.getpid()}"
+    try:
+        probe.write_text("", encoding="utf-8")
+        os.chmod(probe, 0o600)
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            probe.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _dir_supports_hardlink(directory: Path) -> bool:
+    """Return True if directory supports hardlinks (False on restricted network/FUSE mounts)."""
+    anchor = _existing_anchor(directory)
+    src = anchor / f".cyberllm_hl_src_{os.getpid()}"
+    dst = anchor / f".cyberllm_hl_dst_{os.getpid()}"
+    try:
+        src.write_text("", encoding="utf-8")
+        os.link(src, dst)
+        return True
+    except OSError:
+        return False
+    finally:
+        for p in (dst, src):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _same_filesystem(a: Path, b: Path) -> bool:
+    try:
+        return _existing_anchor(a).stat().st_dev == _existing_anchor(b).stat().st_dev
+    except OSError:
+        return False
+
+
 def resolve_runtime_paths(repo_dir: Path) -> RuntimePaths:
     """Pick persistent /workspace on RunPod pods or repo-local dirs on macOS/Linux."""
     workspace = resolve_workspace_dir(repo_dir)
     env_venv = os.environ.get("CYBERLLM_VENV")
-    venv_dir = Path(env_venv) if env_venv else (workspace / ".venv")
+    if env_venv:
+        venv_dir = Path(env_venv)
+    elif _dir_supports_chmod(workspace):
+        venv_dir = workspace / ".venv"
+    else:
+        # Restricted mounts (e.g., RunPod MooseFS/Network Volumes) block chmod inside .venv/bin
+        venv_dir = Path.home() / ".cache" / "cyberllm-venv"
 
     bin_py = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     cache_dir = workspace / ".cache"
@@ -79,10 +135,17 @@ def resolve_runtime_paths(repo_dir: Path) -> RuntimePaths:
 
 def build_cache_env(paths: RuntimePaths) -> dict[str, str]:
     """Environment variables ensuring persistent Python/wheels on /workspace and fast HF pulls."""
+    link_mode = os.environ.get("UV_LINK_MODE")
+    if not link_mode:
+        can_hardlink = _same_filesystem(paths.uv_cache_dir, paths.venv_dir) and _dir_supports_hardlink(
+            paths.uv_cache_dir
+        )
+        link_mode = "hardlink" if can_hardlink else "copy"
+
     return {
         "UV_CACHE_DIR": str(paths.uv_cache_dir),
         "UV_PYTHON_INSTALL_DIR": str(paths.uv_python_dir),
-        "UV_LINK_MODE": os.environ.get("UV_LINK_MODE", "hardlink"),
+        "UV_LINK_MODE": link_mode,
         "HF_HOME": str(paths.hf_home),
         "HF_HUB_ENABLE_HF_TRANSFER": "1",
         "TORCH_EXTENSIONS_DIR": str(paths.torch_extensions_dir),
@@ -124,13 +187,17 @@ def has_hf_token(paths: RuntimePaths | None = None) -> bool:
 
 
 def save_hf_token(paths: RuntimePaths, token: str) -> Path:
-    """Persist HF token cleanly to $HF_HOME/token (0600) so huggingface_hub reads it automatically."""
+    """Persist HF token cleanly to $HF_HOME/token (0600 when supported) so huggingface_hub reads it automatically."""
     cleaned = token.strip()
     if not cleaned:
         raise ValueError("HF token cannot be empty.")
     paths.hf_home.mkdir(parents=True, exist_ok=True)
     paths.hf_token_path.write_text(cleaned + "\n", encoding="utf-8")
-    os.chmod(paths.hf_token_path, 0o600)
+    try:
+        os.chmod(paths.hf_token_path, 0o600)
+    except OSError:
+        # Network/FUSE mounts (e.g. RunPod MooseFS) can disallow chmod with EPERM
+        pass
     os.environ["HF_TOKEN"] = cleaned
     return paths.hf_token_path
 

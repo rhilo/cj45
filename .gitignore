@@ -1,0 +1,32 @@
+# Virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+
+# Data, checkpoints, logs, exports & artifacts
+data/
+outputs/
+checkpoints/
+logs/
+exports/
+wandb/
+*.jsonl
+*.parquet
+*.gguf
+*.safetensors
+*.bin
+
+# Strictly no notebooks
+*.ipynb
+.ipynb_checkpoints/
+
+# Secrets & OS files
+.env
+.env.*
+.DS_Store

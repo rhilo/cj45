@@ -1,6 +1,3 @@
-<<<<<<< HEAD
-# cj5488
-=======
 # CyberLLM — Unfiltered Cybersecurity + Python SFT (`Qwen/Qwen3.5-Base`, BF16)
 
 End-to-end SSH + `tmux` + self-bootstrapping `btop`-style TUI & modular Python pipeline for fine-tuning `Qwen/Qwen3.5-2B-Base` (with automatic hardware upscaling to `4B-Base`, `9B-Base`, or `27B-Base`) strictly in full `bfloat16` precision — zero `-Instruct` checkpoints, zero 4-bit QLoRA, and GGUF (`Q4_K_M` / `Q8_0`) export for local inference.
@@ -17,7 +14,8 @@ End-to-end SSH + `tmux` + self-bootstrapping `btop`-style TUI & modular Python p
 ## RunPod 1-Command Quickstart (SSH + `tmux` + Self-Bootstrapping TUI)
 
 > [!IMPORTANT]
-> Always clone inside `/workspace` on RunPod — container filesystem outside `/workspace` is wiped on pod restart.
+> Always store datasets/logs/checkpoints inside `/workspace` on RunPod — container filesystem outside `/workspace` is wiped on pod restart.
+> If `/workspace` is a network volume that rejects `chmod` (`error: chmod on .../config.lock failed: Operation not permitted`), clone the repo into `/root` instead (`cd /root && git clone <your-repo-url> cyberllm && cd cyberllm`) — `tui.py` and all scripts still automatically store datasets, caches, logs, and GGUF exports in `/workspace`.
 
 ```bash
 tmux new -s cyberllm
@@ -78,4 +76,3 @@ source .venv/bin/activate
 PYTHONPATH=src python -m unittest discover -s tests -v
 python tui.py --check-only --no-bootstrap
 ```
->>>>>>> ce3a401 (firstfag)
