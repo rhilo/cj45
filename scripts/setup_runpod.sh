@@ -31,18 +31,18 @@ if [ "${CHMOD_OK}" -eq 1 ]; then
     export PIP_CACHE_DIR="${PIP_CACHE_DIR:-${EXEC_CACHE_ROOT}/pip}"
     export HF_HOME="${HF_HOME:-${CACHE_ROOT}/huggingface}"
 else
-    echo "Warning: ${WORKSPACE_DIR} disallows POSIX chmod (Global S3/FUSE mount); placing venv, uv, pip, torch, and HF caches on local NVMe (datasets/outputs/logs remain in ${WORKSPACE_DIR})."
+    echo "Warning: ${WORKSPACE_DIR} disallows POSIX chmod (Global S3/FUSE mount); placing venv, uv, pip, torch, HF caches, and live logs on local NVMe (final datasets/outputs/exports remain in ${WORKSPACE_DIR})."
     EXEC_CACHE_ROOT="${HOME}/.cache/cyberllm"
     VENV_DIR="${EXEC_CACHE_ROOT}/venv"
     export UV_CACHE_DIR="${EXEC_CACHE_ROOT}/uv"
     export UV_PYTHON_INSTALL_DIR="${EXEC_CACHE_ROOT}/uv-python"
-    export TORCH_EXTENSIONS_DIR="${TORCH_EXTENSIONS_DIR:-${EXEC_CACHE_ROOT}/torch_extensions}"
+    export TORCH_EXTENSIONS_DIR="${EXEC_CACHE_ROOT}/torch_extensions"
     export PIP_CACHE_DIR="${EXEC_CACHE_ROOT}/pip"
     export HF_HOME="${EXEC_CACHE_ROOT}/huggingface"
 fi
 
 export UV_LINK_MODE="${UV_LINK_MODE:-hardlink}"
-export HF_HUB_ENABLE_HF_TRANSFER="${HF_HUB_ENABLE_HF_TRANSFER:-1}"
+export HF_HUB_DISABLE_XET="${HF_HUB_DISABLE_XET:-1}"
 
 mkdir -p "${WORKSPACE_DIR}" "${UV_CACHE_DIR}" "${UV_PYTHON_INSTALL_DIR}" "${HF_HOME}" "${TORCH_EXTENSIONS_DIR}" "${PIP_CACHE_DIR}" "${WORKSPACE_DIR}/logs"
 
@@ -79,6 +79,11 @@ if [ -f "${REPO_DIR}/pyproject.toml" ]; then
     uv pip install --python "${VENV_DIR}/bin/python" -e "${REPO_DIR}" --no-deps
 fi
 
+if [ "${CHMOD_OK}" -eq 0 ]; then
+    echo "      Pruning uv wheel cache on local container disk..."
+    uv cache clean || true
+fi
+
 echo "[5/5] Writing persistent shell environment & verifying GPU/BF16/Unsloth..."
 ENV_FILE="${WORKSPACE_DIR}/.env.sh"
 cat > "${ENV_FILE}" <<EOF
@@ -87,7 +92,7 @@ export UV_CACHE_DIR="${UV_CACHE_DIR}"
 export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR}"
 export UV_LINK_MODE="${UV_LINK_MODE}"
 export HF_HOME="${HF_HOME}"
-export HF_HUB_ENABLE_HF_TRANSFER="${HF_HUB_ENABLE_HF_TRANSFER}"
+export HF_HUB_DISABLE_XET="${HF_HUB_DISABLE_XET}"
 export TORCH_EXTENSIONS_DIR="${TORCH_EXTENSIONS_DIR}"
 export PIP_CACHE_DIR="${PIP_CACHE_DIR}"
 if [ -f "${VENV_DIR}/bin/activate" ]; then

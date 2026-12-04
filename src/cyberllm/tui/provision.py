@@ -14,7 +14,13 @@ import sys
 from typing import Any
 
 from cyberllm.hardware.gpu import query_nvidia_gpus
-from cyberllm.paths import resolve_workspace_dir
+from cyberllm.paths import (
+    dir_supports_chmod,
+    dir_supports_hardlink,
+    local_posix_cache_root,
+    resolve_workspace_dir,
+    same_filesystem,
+)
 
 
 @dataclass(slots=True)
@@ -47,83 +53,44 @@ class ProvisionStep:
     description: str = ""
 
 
-def _existing_anchor(path: Path) -> Path:
-    cur = path
-    while not cur.exists() and cur != cur.parent:
-        cur = cur.parent
-    return cur
-
-
-def _dir_supports_chmod(directory: Path) -> bool:
-    """Return True if directory allows POSIX chmod (False on restricted network/FUSE mounts)."""
-    anchor = _existing_anchor(directory)
-    probe = anchor / f".cyberllm_chmod_probe_{os.getpid()}"
-    try:
-        probe.write_text("", encoding="utf-8")
-        os.chmod(probe, 0o600)
-        return True
-    except OSError:
-        return False
-    finally:
-        try:
-            probe.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def _dir_supports_hardlink(directory: Path) -> bool:
-    """Return True if directory supports hardlinks (False on restricted network/FUSE mounts)."""
-    anchor = _existing_anchor(directory)
-    src = anchor / f".cyberllm_hl_src_{os.getpid()}"
-    dst = anchor / f".cyberllm_hl_dst_{os.getpid()}"
-    try:
-        src.write_text("", encoding="utf-8")
-        os.link(src, dst)
-        return True
-    except OSError:
-        return False
-    finally:
-        for p in (dst, src):
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                pass
-
-
-def _same_filesystem(a: Path, b: Path) -> bool:
-    try:
-        return _existing_anchor(a).stat().st_dev == _existing_anchor(b).stat().st_dev
-    except OSError:
-        return False
-
-
 def _resolve_posix_dir(env_var: str, fallback: Path) -> Path:
     """Use env_var if set AND its filesystem supports chmod; otherwise fall back to POSIX local disk."""
     raw = os.environ.get(env_var)
     if raw:
         candidate = Path(raw)
-        if _dir_supports_chmod(candidate):
+        if dir_supports_chmod(candidate):
             return candidate
     return fallback
 
 
 def resolve_runtime_paths(repo_dir: Path) -> RuntimePaths:
-    """Pick persistent /workspace on RunPod pods or repo-local dirs on macOS/Linux."""
+    """Pick persistent /workspace on POSIX pods, or local NVMe for POSIX caches/logs on Global S3/FUSE mounts."""
     workspace = resolve_workspace_dir(repo_dir)
-    posix_ok = _dir_supports_chmod(workspace)
+    posix_ok = dir_supports_chmod(workspace)
 
     cache_dir = workspace / ".cache"
-    # Wheel/archive extraction (uv, pip, uv-python) and compiled .so extensions call chmod;
-    # override even pre-set container env vars (e.g. UV_CACHE_DIR=/workspace/.cache/uv) when
-    # their target mount rejects chmod, while keeping HF weights & outputs on /workspace.
-    exec_cache_root = cache_dir if posix_ok else (Path.home() / ".cache" / "cyberllm")
+    # On RunPod Global S3/FUSE volumes, chmod/flock/symlinks/appends break or deadlock.
+    # Keep venv, uv/pip/torch/HF caches, and live logs on local POSIX NVMe; keep final datasets,
+    # adapters, reports, and GGUFs on persistent /workspace.
+    exec_cache_root = cache_dir if posix_ok else local_posix_cache_root()
     default_venv = (workspace / ".venv") if posix_ok else (exec_cache_root / "venv")
     venv_dir = _resolve_posix_dir("CYBERLLM_VENV", default_venv)
 
     bin_py = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    # Hugging Face Hub uses filelock (flock), symlinks, and hf_xet/hf_transfer writes
-    # that deadlock on S3-backed FUSE mounts (e.g. RunPod Global volumes); keep HF_HOME on POSIX disk.
     hf_home = _resolve_posix_dir("HF_HOME", exec_cache_root / "huggingface")
+    hf_token_path = hf_home / "token"
+
+    # Auto-migrate a token previously saved under /workspace/.cache/huggingface/token
+    ws_tok = cache_dir / "huggingface" / "token"
+    if not posix_ok and ws_tok != hf_token_path and ws_tok.exists() and not hf_token_path.exists():
+        try:
+            tok_val = ws_tok.read_text(encoding="utf-8").strip()
+            if tok_val:
+                hf_home.mkdir(parents=True, exist_ok=True)
+                hf_token_path.write_text(tok_val + "\n", encoding="utf-8")
+                os.chmod(hf_token_path, 0o600)
+        except OSError:
+            pass
 
     return RuntimePaths(
         workspace_dir=workspace,
@@ -133,19 +100,19 @@ def resolve_runtime_paths(repo_dir: Path) -> RuntimePaths:
         uv_cache_dir=_resolve_posix_dir("UV_CACHE_DIR", exec_cache_root / "uv"),
         uv_python_dir=_resolve_posix_dir("UV_PYTHON_INSTALL_DIR", exec_cache_root / "uv-python"),
         hf_home=hf_home,
-        hf_token_path=hf_home / "token",
+        hf_token_path=hf_token_path,
         torch_extensions_dir=_resolve_posix_dir(
             "TORCH_EXTENSIONS_DIR", exec_cache_root / "torch_extensions"
         ),
         pip_cache_dir=_resolve_posix_dir("PIP_CACHE_DIR", exec_cache_root / "pip"),
-        logs_dir=workspace / "logs",
+        logs_dir=(workspace / "logs") if posix_ok else (exec_cache_root / "logs"),
         env_file=workspace / ".env.sh",
     )
 
 
 def build_cache_env(paths: RuntimePaths) -> dict[str, str]:
-    """Environment variables ensuring POSIX-safe caches and fast HF pulls."""
-    can_hardlink = _same_filesystem(paths.uv_cache_dir, paths.venv_dir) and _dir_supports_hardlink(
+    """Environment variables ensuring POSIX-safe caches and reliable HF HTTP/2 downloads."""
+    can_hardlink = same_filesystem(paths.uv_cache_dir, paths.venv_dir) and dir_supports_hardlink(
         paths.uv_cache_dir
     )
     requested_link_mode = os.environ.get("UV_LINK_MODE")
@@ -159,24 +126,25 @@ def build_cache_env(paths: RuntimePaths) -> dict[str, str]:
         "UV_PYTHON_INSTALL_DIR": str(paths.uv_python_dir),
         "UV_LINK_MODE": link_mode,
         "HF_HOME": str(paths.hf_home),
-        "HF_HUB_ENABLE_HF_TRANSFER": "1",
+        # Avoid hf-xet container hangs in huggingface_hub >= 1.0 (use reliable httpx HTTP/2)
+        "HF_HUB_DISABLE_XET": os.environ.get("HF_HUB_DISABLE_XET", "1"),
         "TORCH_EXTENSIONS_DIR": str(paths.torch_extensions_dir),
         "PIP_CACHE_DIR": str(paths.pip_cache_dir),
     }
 
     # Guard against container-preset TMPDIR / XDG / Triton / TorchInductor caches pointing to a no-chmod mount
     raw_tmp = os.environ.get("TMPDIR")
-    if raw_tmp and not _dir_supports_chmod(Path(raw_tmp)):
+    if raw_tmp and not dir_supports_chmod(Path(raw_tmp)):
         env["TMPDIR"] = "/tmp"
     exec_root = paths.uv_cache_dir.parent
     raw_xdg = os.environ.get("XDG_CACHE_HOME")
-    if raw_xdg and not _dir_supports_chmod(Path(raw_xdg)):
+    if raw_xdg and not dir_supports_chmod(Path(raw_xdg)):
         env["XDG_CACHE_HOME"] = str(exec_root)
     raw_triton = os.environ.get("TRITON_CACHE_DIR")
-    if raw_triton and not _dir_supports_chmod(Path(raw_triton)):
+    if raw_triton and not dir_supports_chmod(Path(raw_triton)):
         env["TRITON_CACHE_DIR"] = str(exec_root / "triton")
     raw_inductor = os.environ.get("TORCHINDUCTOR_CACHE_DIR")
-    if raw_inductor and not _dir_supports_chmod(Path(raw_inductor)):
+    if raw_inductor and not dir_supports_chmod(Path(raw_inductor)):
         env["TORCHINDUCTOR_CACHE_DIR"] = str(exec_root / "torchinductor")
 
     return env
@@ -528,6 +496,17 @@ def build_provision_plan(
                 ],
                 env_overrides=env_overrides,
                 description="Expose cyberllm-tui / preprocess / train / eval / export CLI.",
+            )
+        )
+
+    if not dir_supports_chmod(paths.workspace_dir):
+        steps.append(
+            ProvisionStep(
+                step_id="clean_uv_cache",
+                label="Prune uv wheel cache to save container disk",
+                command=[uv_bin, "cache", "clean"],
+                env_overrides=env_overrides,
+                description="Reclaim ~4-6 GB on container disk after installing wheels.",
             )
         )
 

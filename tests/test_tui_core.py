@@ -186,8 +186,9 @@ class TestBrailleGraphAndState(unittest.TestCase):
             try:
                 eperm = PermissionError(errno.EPERM, "Operation not permitted")
                 with (
+                    mock.patch("cyberllm.paths.os.chmod", side_effect=eperm),
+                    mock.patch("cyberllm.paths.os.link", side_effect=eperm),
                     mock.patch("cyberllm.tui.provision.os.chmod", side_effect=eperm),
-                    mock.patch("cyberllm.tui.provision.os.link", side_effect=eperm),
                 ):
                     paths = resolve_runtime_paths(Path(tmp))
                     expected_local = Path.home() / ".cache" / "cyberllm"
@@ -197,12 +198,16 @@ class TestBrailleGraphAndState(unittest.TestCase):
                     self.assertEqual(paths.pip_cache_dir, expected_local / "pip")
                     self.assertEqual(paths.torch_extensions_dir, expected_local / "torch_extensions")
                     self.assertEqual(paths.hf_home, expected_local / "huggingface")
-                    self.assertEqual(paths.logs_dir, Path(tmp).resolve() / "logs")
+                    self.assertEqual(paths.logs_dir, expected_local / "logs")
 
                     env_map = build_cache_env(paths)
                     self.assertEqual(env_map["UV_CACHE_DIR"], str(expected_local / "uv"))
                     self.assertEqual(env_map["UV_LINK_MODE"], "copy")
+                    self.assertEqual(env_map["HF_HUB_DISABLE_XET"], "1")
                     self.assertEqual(env_map["TMPDIR"], "/tmp")
+
+                    plan = build_provision_plan(paths, _ROOT, {"packages": {}})
+                    self.assertTrue(any(s.step_id == "clean_uv_cache" for s in plan))
 
                     tok_file = save_hf_token(paths, "hf_eperm_test_token")
                     self.assertTrue(tok_file.exists())

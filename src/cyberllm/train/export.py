@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
 import shutil
+import tempfile
 from typing import Any
 
 from cyberllm.hardware.scaling import BASE_MODELS
-from cyberllm.paths import resolve_workspace_path
+from cyberllm.paths import (
+    copy_file_sequential,
+    copy_tree_sequential,
+    dir_supports_chmod,
+    local_posix_cache_root,
+    resolve_workspace_path,
+)
 from cyberllm.train.config import TrainConfig
 from cyberllm.train.trainer import align_qwen_eos, check_disk_headroom
 
@@ -65,50 +73,104 @@ def export_gguf(
             f"Trained LoRA adapter not found at {source_dir}. Run training before exporting."
         )
 
+    posix_gguf = dir_supports_chmod(gguf_root)
     min_gb = _required_export_disk_gb(config.model_name)
     free_gb = check_disk_headroom(gguf_root, min_free_gb=min_gb)
     print(f"GGUF export disk headroom OK ({free_gb} GB free, required >= {min_gb} GB).", flush=True)
+    if not posix_gguf:
+        local_stage_root = local_posix_cache_root() / "gguf_stage"
+        local_stage_root.mkdir(parents=True, exist_ok=True)
+        local_free = check_disk_headroom(local_stage_root, min_free_gb=min_gb)
+        print(
+            f"Non-POSIX export dir detected; staging GGUF builds on local NVMe ({local_free} GB free).",
+            flush=True,
+        )
 
     gguf_root.mkdir(parents=True, exist_ok=True)
 
-    print(f"Loading BF16 adapter from {source_dir}...", flush=True)
-    model, raw_tokenizer = FastLanguageModel.from_pretrained(
-        model_name=source_dir,
-        max_seq_length=config.max_seq_length,
-        dtype=torch.bfloat16,
-        load_in_4bit=False,
-    )
-    im_end_id, _, tok = align_qwen_eos(model, raw_tokenizer)
-
     exported_files: list[dict[str, Any]] = []
-    for quant in config.gguf_quants:
-        q_clean = quant.strip().lower()
-        target_dir = gguf_root / q_clean
-        target_dir.mkdir(parents=True, exist_ok=True)
-        print(f"Exporting GGUF quantization '{q_clean}' -> {target_dir}...", flush=True)
-        model.save_pretrained_gguf(
-            str(target_dir),
-            tok,
-            quantization_method=q_clean,
-        )
-        for gguf_path in sorted(target_dir.rglob("*.gguf")):
-            size_mb = round(gguf_path.stat().st_size / (1024.0 * 1024.0), 1)
-            exported_files.append(
-                {
-                    "quant": q_clean,
-                    "path": str(gguf_path),
-                    "size_mb": size_mb,
-                    "sha256": _sha256_file(gguf_path),
-                }
-            )
-            print(f"  wrote {gguf_path.name} ({size_mb} MB)", flush=True)
-
     merged_dir: str | None = None
-    if config.save_merged_bf16:
-        m_dir = gguf_root / "merged_bf16"
-        print(f"Saving merged BF16 safetensors -> {m_dir}...", flush=True)
-        model.save_pretrained_merged(str(m_dir), tok, save_method="merged_16bit")
-        merged_dir = str(m_dir)
+    with ExitStack() as stack:
+        load_dir = source_dir
+        if not dir_supports_chmod(Path(source_dir)):
+            tmp_adp = stack.enter_context(tempfile.TemporaryDirectory(prefix="cyberllm_exp_adp_"))
+            staged_adp = Path(tmp_adp) / "adapter"
+            print(f"Staging adapter from S3/FUSE {source_dir} -> local NVMe for mmap...", flush=True)
+            copy_tree_sequential(Path(source_dir), staged_adp)
+            load_dir = str(staged_adp)
+
+        print(f"Loading BF16 adapter from {load_dir}...", flush=True)
+        model, raw_tokenizer = FastLanguageModel.from_pretrained(
+            model_name=load_dir,
+            max_seq_length=config.max_seq_length,
+            dtype=torch.bfloat16,
+            load_in_4bit=False,
+        )
+        im_end_id, _, tok = align_qwen_eos(model, raw_tokenizer)
+
+        for quant in config.gguf_quants:
+            q_clean = quant.strip().lower()
+            target_dir = gguf_root / q_clean
+            target_dir.mkdir(parents=True, exist_ok=True)
+
+            if posix_gguf:
+                print(f"Exporting GGUF quantization '{q_clean}' -> {target_dir}...", flush=True)
+                model.save_pretrained_gguf(
+                    str(target_dir),
+                    tok,
+                    quantization_method=q_clean,
+                )
+                found_ggufs = sorted(target_dir.rglob("*.gguf"))
+            else:
+                stage_q = local_posix_cache_root() / "gguf_stage" / q_clean
+                shutil.rmtree(stage_q, ignore_errors=True)
+                stage_q.mkdir(parents=True, exist_ok=True)
+                try:
+                    print(
+                        f"Exporting GGUF quantization '{q_clean}' (staged on local NVMe -> {target_dir})...",
+                        flush=True,
+                    )
+                    model.save_pretrained_gguf(
+                        str(stage_q),
+                        tok,
+                        quantization_method=q_clean,
+                    )
+                    found_ggufs = []
+                    for src_gguf in sorted(stage_q.rglob("*.gguf")):
+                        dst_gguf = target_dir / src_gguf.name
+                        copy_file_sequential(src_gguf, dst_gguf)
+                        found_ggufs.append(dst_gguf)
+                finally:
+                    shutil.rmtree(stage_q, ignore_errors=True)
+
+            for gguf_path in found_ggufs:
+                size_mb = round(gguf_path.stat().st_size / (1024.0 * 1024.0), 1)
+                exported_files.append(
+                    {
+                        "quant": q_clean,
+                        "path": str(gguf_path),
+                        "size_mb": size_mb,
+                        "sha256": _sha256_file(gguf_path),
+                    }
+                )
+                print(f"  wrote {gguf_path.name} ({size_mb} MB)", flush=True)
+
+        if config.save_merged_bf16:
+            m_dir = gguf_root / "merged_bf16"
+            if posix_gguf:
+                print(f"Saving merged BF16 safetensors -> {m_dir}...", flush=True)
+                model.save_pretrained_merged(str(m_dir), tok, save_method="merged_16bit")
+            else:
+                stage_m = local_posix_cache_root() / "gguf_stage" / "merged_bf16"
+                shutil.rmtree(stage_m, ignore_errors=True)
+                stage_m.mkdir(parents=True, exist_ok=True)
+                try:
+                    print(f"Saving merged BF16 safetensors (staged -> {m_dir})...", flush=True)
+                    model.save_pretrained_merged(str(stage_m), tok, save_method="merged_16bit")
+                    copy_tree_sequential(stage_m, m_dir)
+                finally:
+                    shutil.rmtree(stage_m, ignore_errors=True)
+            merged_dir = str(m_dir)
 
     report = {
         "model_name": config.model_name,

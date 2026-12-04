@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import time
 from typing import Any, Iterator
 
 from cyberllm.preprocess.schema import PipelineConfig, Sample
@@ -251,7 +252,8 @@ def _iter_hf_jsonl_files(dataset_id: str, data_files: list[str]) -> Iterator[dic
         ) from exc
 
     for fname in data_files:
-        print(f"Downloading {dataset_id}/{fname}...", flush=True)
+        t0 = time.time()
+        print(f"[load] Downloading {dataset_id}/{fname}...", flush=True)
         try:
             local_path = Path(
                 hf_hub_download(repo_id=dataset_id, filename=fname, repo_type="dataset")
@@ -267,6 +269,12 @@ def _iter_hf_jsonl_files(dataset_id: str, data_files: list[str]) -> Iterator[dic
                 f"Failed to download '{fname}' from '{dataset_id}': {msg}"
             ) from exc
 
+        size_mb = local_path.stat().st_size / (1024.0 * 1024.0)
+        print(
+            f"[load] Ready {fname} ({size_mb:.1f} MB in {time.time() - t0:.1f}s), parsing rows...",
+            flush=True,
+        )
+        file_rows = 0
         if local_path.suffix.lower() == ".jsonl":
             with local_path.open("r", encoding="utf-8", errors="replace") as fh:
                 for line in fh:
@@ -278,6 +286,7 @@ def _iter_hf_jsonl_files(dataset_id: str, data_files: list[str]) -> Iterator[dic
                     except json.JSONDecodeError:
                         continue
                     if isinstance(obj, dict):
+                        file_rows += 1
                         yield obj
         else:
             try:
@@ -287,9 +296,12 @@ def _iter_hf_jsonl_files(dataset_id: str, data_files: list[str]) -> Iterator[dic
             if isinstance(payload, list):
                 for obj in payload:
                     if isinstance(obj, dict):
+                        file_rows += 1
                         yield obj
             elif isinstance(payload, dict):
+                file_rows += 1
                 yield payload
+        print(f"[load] Parsed {file_rows:,} raw rows from {fname}.", flush=True)
 
 
 def load_raw_datasets(
@@ -303,6 +315,7 @@ def load_raw_datasets(
         )
         cyber_split_label = ",".join(config.cybersec_data_files)
     else:
+        print(f"[load] Loading {config.cybersec_dataset_id} ({config.cybersec_split})...", flush=True)
         cyber_rows = _load_hf_split(config.cybersec_dataset_id, config.cybersec_split)
         cyber_split_label = config.cybersec_split
 
@@ -313,7 +326,9 @@ def load_raw_datasets(
         split=cyber_split_label,
         max_rows_per_source=max_rows_per_source,
     )
+    print(f"[load] Cybersec normalized: {cyber_norm:,} / {cyber_raw:,} rows.", flush=True)
 
+    print(f"[load] Loading {config.magicoder_dataset_id} ({config.magicoder_split})...", flush=True)
     magi_ds = _load_hf_split(config.magicoder_dataset_id, config.magicoder_split)
     magi_samples, magi_raw, magi_norm = normalize_source_rows(
         magi_ds,
@@ -322,7 +337,9 @@ def load_raw_datasets(
         split=config.magicoder_split,
         max_rows_per_source=max_rows_per_source,
     )
+    print(f"[load] Magicoder Python normalized: {magi_norm:,} / {magi_raw:,} rows.", flush=True)
 
+    print(f"[load] Loading {config.python_alpaca_dataset_id} ({config.python_alpaca_split})...", flush=True)
     alpaca_ds = _load_hf_split(config.python_alpaca_dataset_id, config.python_alpaca_split)
     alpaca_samples, alpaca_raw, alpaca_norm = normalize_source_rows(
         alpaca_ds,
@@ -331,6 +348,7 @@ def load_raw_datasets(
         split=config.python_alpaca_split,
         max_rows_per_source=max_rows_per_source,
     )
+    print(f"[load] Python-Alpaca normalized: {alpaca_norm:,} / {alpaca_raw:,} rows.", flush=True)
 
     raw_counts: dict[str, int] = {
         "cybersec_raw": cyber_raw,

@@ -42,7 +42,7 @@ from cyberllm.hardware.scaling import (
     estimate_bf16_lora_vram_gb,
     recommend_for_gpu,
 )
-from cyberllm.paths import resolve_workspace_path, to_workspace_relative
+from cyberllm.paths import resolve_live_log_path, resolve_workspace_path, to_workspace_relative
 from cyberllm.preprocess.schema import PipelineConfig
 from cyberllm.train.config import TrainConfig, apply_preset
 from cyberllm.train.metrics import MetricsLogReader
@@ -174,7 +174,9 @@ class CyberLLMApp(App[None]):
         self._tracked_job_terminal_handled = False
         self._last_hw_poll_ts = 0.0
 
-        self.metrics_reader = MetricsLogReader(self._resolve_path(self.train_cfg.metrics_log_path))
+        self.metrics_reader = MetricsLogReader(
+            resolve_live_log_path(self.train_cfg.metrics_log_path, workspace_dir=self.paths.workspace_dir)
+        )
 
         self._loss_window_modes = (0, 200, 60)
         self._loss_window_idx = 0
@@ -510,7 +512,9 @@ class CyberLLMApp(App[None]):
             prog.update(total=total, progress=done_steps)
 
     def _hydrate_existing_iterations(self) -> None:
-        self.metrics_reader = MetricsLogReader(self._resolve_path(self.train_cfg.metrics_log_path))
+        self.metrics_reader = MetricsLogReader(
+            resolve_live_log_path(self.train_cfg.metrics_log_path, workspace_dir=self.paths.workspace_dir)
+        )
         records = self.metrics_reader.read_all()
         if records:
             self.state.ingest_iterations(records)
@@ -987,7 +991,9 @@ class CyberLLMApp(App[None]):
                 label = "Preprocess & curate dataset (smoke)" if smoke_preprocess else "Preprocess & curate dataset"
             elif stage == "train":
                 self.state.reset_training_series()
-                self.metrics_reader = MetricsLogReader(self._resolve_path(self.train_cfg.metrics_log_path))
+                self.metrics_reader = MetricsLogReader(
+            resolve_live_log_path(self.train_cfg.metrics_log_path, workspace_dir=self.paths.workspace_dir)
+        )
                 cmd = [
                     py,
                     str(self.repo_dir / "scripts" / "train.py"),

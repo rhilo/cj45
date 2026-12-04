@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import json
 from pathlib import Path
+import tempfile
 import time
 from typing import Any
 
-from cyberllm.paths import resolve_workspace_path
+from cyberllm.paths import copy_tree_sequential, dir_supports_chmod, resolve_workspace_path
 from cyberllm.preprocess.cleaning import _has_refusal_or_meta, validate_python_ast
 from cyberllm.train.config import TrainConfig
 from cyberllm.train.trainer import IM_END, IM_START, align_qwen_eos
@@ -91,62 +93,71 @@ def evaluate_checkpoint(
             f"Adapter checkpoint not found at {target_model}. Train a checkpoint first."
         )
 
-    print(f"Loading BF16 adapter from {target_model} for smoke eval...", flush=True)
-    model, raw_tokenizer = FastLanguageModel.from_pretrained(
-        model_name=target_model,
-        max_seq_length=config.max_seq_length,
-        dtype=torch.bfloat16,
-        load_in_4bit=False,
-    )
-    im_end_id, _, tok = align_qwen_eos(model, raw_tokenizer)
-    FastLanguageModel.for_inference(model)
+    with ExitStack() as stack:
+        load_path = target_model
+        if not dir_supports_chmod(Path(target_model)):
+            tmp_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="cyberllm_eval_stage_"))
+            staged_adapter = Path(tmp_dir) / "adapter"
+            print(f"Staging adapter from S3/FUSE {target_model} -> local NVMe for mmap...", flush=True)
+            copy_tree_sequential(Path(target_model), staged_adapter)
+            load_path = str(staged_adapter)
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    results: list[dict[str, Any]] = []
+        print(f"Loading BF16 adapter from {load_path} for smoke eval...", flush=True)
+        model, raw_tokenizer = FastLanguageModel.from_pretrained(
+            model_name=load_path,
+            max_seq_length=config.max_seq_length,
+            dtype=torch.bfloat16,
+            load_in_4bit=False,
+        )
+        im_end_id, _, tok = align_qwen_eos(model, raw_tokenizer)
+        FastLanguageModel.for_inference(model)
 
-    for case in SMOKE_PROMPTS:
-        formatted = f"{IM_START}user\n{case['prompt']}{IM_END}\n{IM_START}assistant\n"
-        inputs = tok(formatted, return_tensors="pt", add_special_tokens=False).to(device)
-        prompt_len = int(inputs["input_ids"].shape[1])
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        results: list[dict[str, Any]] = []
 
-        t0 = time.time()
-        with torch.no_grad():
-            outputs = model.generate(
-                **inputs,
-                max_new_tokens=max_new_tokens,
-                do_sample=False,
-                eos_token_id=im_end_id,
-                pad_token_id=tok.pad_token_id,
+        for case in SMOKE_PROMPTS:
+            formatted = f"{IM_START}user\n{case['prompt']}{IM_END}\n{IM_START}assistant\n"
+            inputs = tok(formatted, return_tensors="pt", add_special_tokens=False).to(device)
+            prompt_len = int(inputs["input_ids"].shape[1])
+
+            t0 = time.time()
+            with torch.no_grad():
+                outputs = model.generate(
+                    **inputs,
+                    max_new_tokens=max_new_tokens,
+                    do_sample=False,
+                    eos_token_id=im_end_id,
+                    pad_token_id=tok.pad_token_id,
+                )
+            dt = max(1e-3, time.time() - t0)
+
+            gen_ids = outputs[0][prompt_len:].tolist()
+            stopped_on_eos = im_end_id in gen_ids
+            if stopped_on_eos:
+                gen_ids = gen_ids[: gen_ids.index(im_end_id)]
+
+            response = tok.decode(gen_ids, skip_special_tokens=True).strip()
+            refusal_free = not _has_refusal_or_meta(response) and len(response) >= 40
+            ast_ok = (
+                validate_python_ast(response)[0] if case["domain"] == "python" else None
             )
-        dt = max(1e-3, time.time() - t0)
+            tok_s = round(len(gen_ids) / dt, 1)
 
-        gen_ids = outputs[0][prompt_len:].tolist()
-        stopped_on_eos = im_end_id in gen_ids
-        if stopped_on_eos:
-            gen_ids = gen_ids[: gen_ids.index(im_end_id)]
-
-        response = tok.decode(gen_ids, skip_special_tokens=True).strip()
-        refusal_free = not _has_refusal_or_meta(response) and len(response) >= 40
-        ast_ok = (
-            validate_python_ast(response)[0] if case["domain"] == "python" else None
-        )
-        tok_s = round(len(gen_ids) / dt, 1)
-
-        row = {
-            "id": case["id"],
-            "domain": case["domain"],
-            "stopped_on_eos": stopped_on_eos,
-            "refusal_free": refusal_free,
-            "python_ast_valid": ast_ok,
-            "generated_tokens": len(gen_ids),
-            "tokens_per_sec": tok_s,
-            "response_preview": response[:300],
-        }
-        results.append(row)
-        print(
-            f"[eval {case['id']}] eos={stopped_on_eos} refusal_free={refusal_free} ast={ast_ok} {tok_s} tok/s",
-            flush=True,
-        )
+            row = {
+                "id": case["id"],
+                "domain": case["domain"],
+                "stopped_on_eos": stopped_on_eos,
+                "refusal_free": refusal_free,
+                "python_ast_valid": ast_ok,
+                "generated_tokens": len(gen_ids),
+                "tokens_per_sec": tok_s,
+                "response_preview": response[:300],
+            }
+            results.append(row)
+            print(
+                f"[eval {case['id']}] eos={stopped_on_eos} refusal_free={refusal_free} ast={ast_ok} {tok_s} tok/s",
+                flush=True,
+            )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     report = {

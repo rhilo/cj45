@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from pathlib import Path
+import time
 from typing import Any
 
 from cyberllm.paths import resolve_workspace_path
@@ -55,6 +56,7 @@ def run_pipeline(
 ) -> dict[str, Any]:
     """Run load -> clean -> score -> dedup -> stratified select -> tokenize -> split -> export."""
     stats = FilterStats()
+    t_all = time.time()
 
     if samples_override is not None:
         raw_cyber, raw_python = samples_override
@@ -63,11 +65,17 @@ def run_pipeline(
             "python_raw": len(raw_python),
         }
     else:
+        print("[1/7] Loading raw Cybersec + Python datasets...", flush=True)
         raw_cyber, raw_python, raw_counts = load_raw_datasets(
             config, max_rows_per_source=max_rows_per_source
         )
         stats.raw_counts = raw_counts
 
+    t0 = time.time()
+    print(
+        f"[2/7] Cleaning & AST-validating ({len(raw_cyber):,} cybersec, {len(raw_python):,} python)...",
+        flush=True,
+    )
     cyber_clean, cyber_drops = _clean_domain(raw_cyber, config)
     python_clean, python_drops = _clean_domain(raw_python, config)
     stats.drop_reasons = {"cybersec": cyber_drops, "python": python_drops}
@@ -75,6 +83,10 @@ def run_pipeline(
         "cybersec": len(cyber_clean),
         "python": len(python_clean),
     }
+    print(
+        f"      Kept {len(cyber_clean):,} cybersec, {len(python_clean):,} python ({time.time() - t0:.1f}s).",
+        flush=True,
+    )
     if not cyber_clean or not python_clean:
         raise RuntimeError(
             "Cleaning produced 0 surviving samples in at least one domain. "
@@ -82,9 +94,14 @@ def run_pipeline(
             f"drop_reasons={stats.drop_reasons}"
         )
 
+    t0 = time.time()
+    print("[3/7] Scoring & topic-classifying surviving samples...", flush=True)
     score_and_classify(cyber_clean)
     score_and_classify(python_clean)
+    print(f"      Scoring complete ({time.time() - t0:.1f}s).", flush=True)
 
+    t0 = time.time()
+    print("[4/7] Exact + SimHash LSH deduplication...", flush=True)
     cyber_dedup, cyber_dedup_stats = deduplicate_samples(
         cyber_clean, max_hamming=config.simhash_max_hamming
     )
@@ -92,6 +109,10 @@ def run_pipeline(
         python_clean, max_hamming=config.simhash_max_hamming
     )
     stats.dedup_stats = {"cybersec": cyber_dedup_stats, "python": python_dedup_stats}
+    print(
+        f"      Unique: {len(cyber_dedup):,} cybersec, {len(python_dedup):,} python ({time.time() - t0:.1f}s).",
+        flush=True,
+    )
 
     pre_token_target = (
         int(round(config.target_per_domain * config.oversample_factor_for_tokenizer))
@@ -99,6 +120,7 @@ def run_pipeline(
         else config.target_per_domain
     )
 
+    print(f"[5/7] Stratified selection (target={pre_token_target:,}/domain)...", flush=True)
     cyber_selected = stratified_select_domain(
         cyber_dedup,
         target_count=pre_token_target,
@@ -119,10 +141,20 @@ def run_pipeline(
     )
 
     if not skip_tokenizer:
+        t0 = time.time()
+        print(
+            f"[6/7] Auditing token lengths with {config.model_name} (max_seq={config.max_seq_length})...",
+            flush=True,
+        )
         combined, tok_stats = audit_and_filter_with_tokenizer(
             cyber_selected + python_selected,
             model_name=config.model_name,
             max_seq_length=config.max_seq_length,
+        )
+        print(
+            f"      Tokenizer audit complete: kept={tok_stats.get('kept_count', 0):,}, "
+            f"dropped_overflow={tok_stats.get('dropped_overflow', 0):,} ({time.time() - t0:.1f}s).",
+            flush=True,
         )
         stats.tokenizer_overflow_dropped = int(tok_stats.get("dropped_overflow", 0))
         stats.token_stats = tok_stats
@@ -198,12 +230,17 @@ def run_pipeline(
     }
 
     resolved_out_dir = resolve_workspace_path(config.output_dir)
+    print(
+        f"[7/7] Exporting {len(train_samples):,} train + {len(val_samples):,} val rows -> {resolved_out_dir}...",
+        flush=True,
+    )
     artifacts = export_dataset(
         train_samples=train_samples,
         val_samples=val_samples,
         output_dir=resolved_out_dir,
         report=report,
     )
+    print(f"      Export finished in {time.time() - t_all:.1f}s total.", flush=True)
     report["artifacts"] = artifacts
     return report
 

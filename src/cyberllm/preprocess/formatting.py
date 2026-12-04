@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import tempfile
 from typing import Any
 
+from cyberllm.paths import copy_tree_sequential, dir_supports_chmod
 from cyberllm.preprocess.schema import Sample
 
 IM_START = "<|im_start|>"
@@ -168,33 +170,46 @@ def export_dataset(
     output_dir: Path,
     report: dict[str, Any],
 ) -> dict[str, str]:
-    """Export ChatML JSONL, Parquet (when pyarrow is installed), and dataset_report.json."""
+    """Export ChatML JSONL, Parquet (when pyarrow is installed), and dataset_report.json.
+
+    When output_dir resides on a non-POSIX S3/FUSE mount, writes to a local POSIX staging
+    directory first and copies sequentially so Parquet footer seeks never fail.
+    """
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    use_staging = not dir_supports_chmod(out_dir)
 
     train_records = [_sample_to_record(s) for s in train_samples]
     val_records = [_sample_to_record(s) for s in val_samples]
 
-    artifacts: dict[str, str] = {}
+    def _write_into(target_dir: Path) -> dict[str, str]:
+        local_artifacts: dict[str, str] = {}
+        train_jsonl = target_dir / "train_chatml.jsonl"
+        val_jsonl = target_dir / "val_chatml.jsonl"
+        _write_jsonl(train_records, train_jsonl)
+        _write_jsonl(val_records, val_jsonl)
+        local_artifacts["train_jsonl"] = str(out_dir / "train_chatml.jsonl")
+        local_artifacts["val_jsonl"] = str(out_dir / "val_chatml.jsonl")
 
-    train_jsonl = out_dir / "train_chatml.jsonl"
-    val_jsonl = out_dir / "val_chatml.jsonl"
-    _write_jsonl(train_records, train_jsonl)
-    _write_jsonl(val_records, val_jsonl)
-    artifacts["train_jsonl"] = str(train_jsonl)
-    artifacts["val_jsonl"] = str(val_jsonl)
+        train_pq = target_dir / "train_chatml.parquet"
+        val_pq = target_dir / "val_chatml.parquet"
+        if _try_write_parquet(train_records, train_pq):
+            local_artifacts["train_parquet"] = str(out_dir / "train_chatml.parquet")
+        if _try_write_parquet(val_records, val_pq):
+            local_artifacts["val_parquet"] = str(out_dir / "val_chatml.parquet")
 
-    train_pq = out_dir / "train_chatml.parquet"
-    val_pq = out_dir / "val_chatml.parquet"
-    if _try_write_parquet(train_records, train_pq):
-        artifacts["train_parquet"] = str(train_pq)
-    if _try_write_parquet(val_records, val_pq):
-        artifacts["val_parquet"] = str(val_pq)
+        report_path = target_dir / "dataset_report.json"
+        local_artifacts["report_json"] = str(out_dir / "dataset_report.json")
+        report_with_files = dict(report)
+        report_with_files["artifacts"] = local_artifacts
+        report_path.write_text(json.dumps(report_with_files, indent=2), encoding="utf-8")
+        return local_artifacts
 
-    report_path = out_dir / "dataset_report.json"
-    report_with_files = dict(report)
-    report_with_files["artifacts"] = artifacts
-    report_path.write_text(json.dumps(report_with_files, indent=2), encoding="utf-8")
-    artifacts["report_json"] = str(report_path)
+    if use_staging:
+        with tempfile.TemporaryDirectory(prefix="cyberllm_ds_stage_") as stage_tmp:
+            stage_dir = Path(stage_tmp)
+            artifacts = _write_into(stage_dir)
+            copy_tree_sequential(stage_dir, out_dir)
+        return artifacts
 
-    return artifacts
+    return _write_into(out_dir)

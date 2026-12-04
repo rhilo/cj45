@@ -745,6 +745,114 @@ class TestPodContracts(unittest.TestCase):
                 if mgr.is_running():
                     mgr.stop_active(grace_s=0.5)
 
+    def test_full_five_stage_workflow_on_s3_fuse_eperm_workspace(self) -> None:
+        """Simulate RunPod Global S3/FUSE /workspace (chmod/link/copystat EPERM) across all 5 stages."""
+        import errno
+        from cyberllm.paths import resolve_live_log_path
+        from cyberllm.preprocess.formatting import export_dataset
+
+        real_chmod = os.chmod
+        real_link = os.link
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_dir = (Path(tmp) / "fake_s3_workspace").resolve()
+            local_cache = (Path(tmp) / "fake_local_nvme").resolve()
+            ws_dir.mkdir(parents=True)
+            local_cache.mkdir(parents=True)
+
+            def _is_in_s3(p: Any) -> bool:
+                try:
+                    return Path(p).resolve().is_relative_to(ws_dir)
+                except OSError:
+                    return str(ws_dir) in str(p)
+
+            def _guarded_chmod(path: Any, mode: int, *args: Any, **kwargs: Any) -> None:
+                if _is_in_s3(path):
+                    raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
+                return real_chmod(path, mode, *args, **kwargs)
+
+            def _guarded_link(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+                if _is_in_s3(src) or _is_in_s3(dst):
+                    raise PermissionError(errno.EPERM, "Operation not permitted", str(dst))
+                return real_link(src, dst, *args, **kwargs)
+
+            old_ws = os.environ.get("CYBERLLM_WORKSPACE")
+            os.environ["CYBERLLM_WORKSPACE"] = str(ws_dir)
+            try:
+                fake_mods, st = _make_fake_ml_modules(legacy_trl=False)
+                with (
+                    mock.patch("os.chmod", side_effect=_guarded_chmod),
+                    mock.patch("os.link", side_effect=_guarded_link),
+                    mock.patch("cyberllm.paths.local_posix_cache_root", return_value=local_cache),
+                    mock.patch("cyberllm.train.trainer.local_posix_cache_root", return_value=local_cache),
+                    mock.patch("cyberllm.train.export.local_posix_cache_root", return_value=local_cache),
+                    mock.patch.dict(sys.modules, fake_mods),
+                    mock.patch("cyberllm.train.export.shutil.which", return_value="/usr/bin/tool"),
+                    mock.patch("cyberllm.train.trainer.query_nvidia_gpus", return_value=[]),
+                ):
+                    # Stage 2: Preprocess export -> stages locally and copies sequentially to S3 /workspace
+                    train_s = [
+                        Sample(
+                            user="Write a Python TCP port check.",
+                            assistant="```python\nimport socket\ndef check(h, p):\n    return h, p\n```",
+                            domain="python",
+                            source="magicoder_python",
+                            topic="networking",
+                            quality_score=85.0,
+                            token_count=32,
+                        )
+                    ]
+                    val_s = list(train_s)
+                    ds_out = ws_dir / "data" / "s3_ds"
+                    artifacts = export_dataset(train_s, val_s, ds_out, report={"ok": True})
+                    self.assertTrue((ds_out / "train_chatml.jsonl").exists())
+                    self.assertTrue((ds_out / "dataset_report.json").exists())
+                    self.assertEqual(artifacts["train_jsonl"], str(ds_out / "train_chatml.jsonl"))
+
+                    # Stage 3: BF16 LoRA Train -> checkpoints & live metrics on local NVMe, adapter synced to S3 /workspace
+                    cfg = TrainConfig(
+                        model_name="Qwen/Qwen3.5-2B-Base",
+                        dataset_dir="data/s3_ds",
+                        output_dir="outputs/s3_run",
+                        gguf_dir="exports/s3_gguf",
+                        metrics_log_path="logs/metrics_log.jsonl",
+                        gguf_quants=["q4_k_m", "q8_0"],
+                        save_merged_bf16=True,
+                        max_steps=3,
+                    )
+                    summary = train_bf16_lora(cfg)
+                    self.assertTrue((ws_dir / "outputs" / "s3_run" / "adapter" / "adapter_config.json").exists())
+                    self.assertTrue((ws_dir / "outputs" / "s3_run" / "run_summary.json").exists())
+                    # Checkpoints staged on local NVMe and cleaned up afterwards
+                    ckpt_dir = Path(st["sft_config_kwargs"]["output_dir"])
+                    self.assertTrue(ckpt_dir.resolve().is_relative_to(local_cache))
+                    self.assertFalse(ckpt_dir.exists())
+                    # Live metrics path resolves identically to TUI on local NVMe
+                    live_metrics = resolve_live_log_path("logs/metrics_log.jsonl", workspace_dir=ws_dir)
+                    self.assertEqual(live_metrics, local_cache / "logs" / "metrics_log.jsonl")
+                    self.assertTrue(live_metrics.exists())
+                    self.assertTrue(Path(summary["metrics_log"]).exists())
+
+                    # Stage 4: Smoke Eval -> stages adapter to local NVMe for mmap, writes report to S3 /workspace
+                    eval_rep = evaluate_checkpoint(cfg)
+                    self.assertEqual(eval_rep["eos_pass_count"], 6)
+                    self.assertTrue((ws_dir / "outputs" / "s3_run" / "eval_report.json").exists())
+
+                    # Stage 5: GGUF Export -> stages per-quant locally, copies sequentially to S3 /workspace, cleans stage
+                    exp_rep = export_gguf(cfg)
+                    self.assertEqual(len(exp_rep["exported_files"]), 2)
+                    for item in exp_rep["exported_files"]:
+                        self.assertTrue(Path(item["path"]).exists())
+                        self.assertTrue(Path(item["path"]).resolve().is_relative_to(ws_dir))
+                    self.assertTrue((ws_dir / "exports" / "s3_gguf" / "merged_bf16" / "model.safetensors").exists())
+                    self.assertFalse((local_cache / "gguf_stage" / "q4_k_m").exists())
+                    self.assertFalse((local_cache / "gguf_stage" / "q8_0").exists())
+            finally:
+                if old_ws is None:
+                    os.environ.pop("CYBERLLM_WORKSPACE", None)
+                else:
+                    os.environ["CYBERLLM_WORKSPACE"] = old_ws
+
 
 if __name__ == "__main__":
     unittest.main()

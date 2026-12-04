@@ -9,11 +9,19 @@ import json
 from pathlib import Path
 import re
 import shutil
+import tempfile
 import time
 from typing import Any
 
 from cyberllm.hardware.gpu import GpuSnapshot, query_nvidia_gpus
-from cyberllm.paths import resolve_workspace_path
+from cyberllm.paths import (
+    copy_file_sequential,
+    copy_tree_sequential,
+    dir_supports_chmod,
+    local_posix_cache_root,
+    resolve_live_log_path,
+    resolve_workspace_path,
+)
 from cyberllm.train.config import TrainConfig
 from cyberllm.train.metrics import IterationRecord, MetricsLogWriter
 
@@ -320,7 +328,7 @@ def train_bf16_lora(config: TrainConfig) -> dict[str, Any]:
 
     dataset_dir = resolve_workspace_path(config.dataset_dir)
     out_dir = resolve_workspace_path(config.output_dir)
-    live_metrics_path = resolve_workspace_path(config.metrics_log_path)
+    live_metrics_path = resolve_live_log_path(config.metrics_log_path)
 
     train_file = dataset_dir / "train_chatml.jsonl"
     val_file = dataset_dir / "val_chatml.jsonl"
@@ -329,8 +337,18 @@ def train_bf16_lora(config: TrainConfig) -> dict[str, Any]:
             f"Training dataset not found at {train_file}. Run preprocessing first."
         )
 
+    posix_out = dir_supports_chmod(out_dir)
+    posix_ds = dir_supports_chmod(dataset_dir)
     free_gb = check_disk_headroom(out_dir, min_free_gb=10.0)
     print(f"Workspace disk headroom OK ({free_gb} GB free).", flush=True)
+    if not posix_out:
+        local_root = local_posix_cache_root()
+        local_root.mkdir(parents=True, exist_ok=True)
+        local_free = check_disk_headroom(local_root, min_free_gb=6.0)
+        print(
+            f"Non-POSIX /workspace detected; staging checkpoints/logs on local NVMe ({local_free} GB free).",
+            flush=True,
+        )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     adapter_dir = out_dir / "adapter"
@@ -339,6 +357,17 @@ def train_bf16_lora(config: TrainConfig) -> dict[str, Any]:
     live_metrics_path.parent.mkdir(parents=True, exist_ok=True)
     live_metrics_path.write_text("", encoding="utf-8")
     archive_metrics_path = out_dir / f"iterations_{run_id}.jsonl"
+    active_archive_path = (
+        archive_metrics_path
+        if posix_out
+        else (local_posix_cache_root() / "logs" / f"iterations_{run_id}.jsonl")
+    )
+    checkpoint_dir = (
+        (out_dir / "checkpoints")
+        if posix_out
+        else (local_posix_cache_root() / "checkpoints" / run_id)
+    )
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Loading {config.model_name} in full BF16 (load_in_4bit=False)...", flush=True)
     model, raw_tokenizer = FastLanguageModel.from_pretrained(
@@ -372,16 +401,35 @@ def train_bf16_lora(config: TrainConfig) -> dict[str, Any]:
     model = FastLanguageModel.get_peft_model(model, **peft_kwargs)
 
     # Keep strictly the pre-formatted 'text' column so TRL never applies the base chat template to 'messages'.
-    train_ds = _keep_only_text_column(load_dataset("json", data_files=str(train_file), split="train"))
-    eval_ds = (
-        _keep_only_text_column(load_dataset("json", data_files=str(val_file), split="train"))
-        if val_file.exists()
-        else None
-    )
+    # On S3/FUSE mounts, copy the JSONL locally first so PyArrow reads sequentially at NVMe speed.
+    if not posix_ds:
+        with tempfile.TemporaryDirectory(prefix="cyberllm_train_ds_") as ds_tmp:
+            local_train = Path(ds_tmp) / "train_chatml.jsonl"
+            copy_file_sequential(train_file, local_train)
+            train_ds = _keep_only_text_column(
+                load_dataset("json", data_files=str(local_train), split="train")
+            )
+            if val_file.exists():
+                local_val = Path(ds_tmp) / "val_chatml.jsonl"
+                copy_file_sequential(val_file, local_val)
+                eval_ds = _keep_only_text_column(
+                    load_dataset("json", data_files=str(local_val), split="train")
+                )
+            else:
+                eval_ds = None
+    else:
+        train_ds = _keep_only_text_column(
+            load_dataset("json", data_files=str(train_file), split="train")
+        )
+        eval_ds = (
+            _keep_only_text_column(load_dataset("json", data_files=str(val_file), split="train"))
+            if val_file.exists()
+            else None
+        )
 
     sft_params = inspect.signature(SFTConfig.__init__).parameters
     sft_kwargs: dict[str, Any] = {
-        "output_dir": str(out_dir / "checkpoints"),
+        "output_dir": str(checkpoint_dir),
         "per_device_train_batch_size": config.per_device_train_batch_size,
         "per_device_eval_batch_size": config.per_device_train_batch_size,
         "eval_accumulation_steps": 4,
@@ -393,7 +441,7 @@ def train_bf16_lora(config: TrainConfig) -> dict[str, Any]:
         "optim": config.optim,
         "logging_steps": config.logging_steps,
         "save_steps": config.save_steps,
-        "save_total_limit": config.save_total_limit,
+        "save_total_limit": config.save_total_limit if posix_out else 1,
         "bf16": True,
         "fp16": False,
         "seed": config.seed,
@@ -448,7 +496,7 @@ def train_bf16_lora(config: TrainConfig) -> dict[str, Any]:
     )
 
     live_writer = MetricsLogWriter(live_metrics_path, run_id=run_id)
-    archive_writer = MetricsLogWriter(archive_metrics_path, run_id=run_id)
+    archive_writer = MetricsLogWriter(active_archive_path, run_id=run_id)
     try:
         callback = _build_telemetry_callback(
             writers=[live_writer, archive_writer],
@@ -502,9 +550,21 @@ def train_bf16_lora(config: TrainConfig) -> dict[str, Any]:
         live_writer.close()
         archive_writer.close()
 
-    adapter_dir.mkdir(parents=True, exist_ok=True)
-    model.save_pretrained(str(adapter_dir))
-    tok.save_pretrained(str(adapter_dir))
+    if posix_out:
+        adapter_dir.mkdir(parents=True, exist_ok=True)
+        model.save_pretrained(str(adapter_dir))
+        tok.save_pretrained(str(adapter_dir))
+    else:
+        with tempfile.TemporaryDirectory(prefix="cyberllm_adapter_stage_") as stage_tmp:
+            stage_adapter = Path(stage_tmp) / "adapter"
+            stage_adapter.mkdir(parents=True, exist_ok=True)
+            model.save_pretrained(str(stage_adapter))
+            tok.save_pretrained(str(stage_adapter))
+            print(f"Syncing BF16 LoRA adapter sequentially -> {adapter_dir}...", flush=True)
+            copy_tree_sequential(stage_adapter, adapter_dir)
+        if active_archive_path.exists():
+            copy_file_sequential(active_archive_path, archive_metrics_path)
+        shutil.rmtree(checkpoint_dir, ignore_errors=True)
 
     summary = {
         "run_id": run_id,
