@@ -377,7 +377,8 @@ def train_bf16_lora(
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     live_metrics_path.parent.mkdir(parents=True, exist_ok=True)
-    live_metrics_path.write_text("", encoding="utf-8")
+    if not resume_from_checkpoint:
+        live_metrics_path.write_text("", encoding="utf-8")
     archive_metrics_path = out_dir / f"iterations_{run_id}.jsonl"
     active_archive_path = (
         archive_metrics_path

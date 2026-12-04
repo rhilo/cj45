@@ -200,6 +200,7 @@ class CyberLLMApp(App[None]):
                     yield Button("Run Next Stage", id="btn-run-next", classes="primary")
                     yield Button("Run Full Pipeline", id="btn-run-all", classes="success")
                     yield Button("Train BF16 Only", id="btn-run-train", classes="accent")
+                    yield Button("Resume Latest Ckpt", id="btn-resume-train", classes="primary")
                     yield Button("Stop Job", id="btn-stop-job", classes="danger")
                     yield Button("Refresh Metrics", id="btn-dash-refresh")
 
@@ -1011,7 +1012,12 @@ class CyberLLMApp(App[None]):
         self._attach_to_job(job)
         self._append_log(f"Started detached provisioning job {job.job_id} (pid={job.pid}).", also_setup=True)
 
-    def launch_stages(self, stages: list[str], smoke_preprocess: bool = False) -> None:
+    def launch_stages(
+        self,
+        stages: list[str],
+        smoke_preprocess: bool = False,
+        resume_latest: bool = False,
+    ) -> None:
         if not self._ensure_no_running_job():
             return
         if not self._save_both_configs():
@@ -1032,17 +1038,26 @@ class CyberLLMApp(App[None]):
                     cmd.extend(["--max-rows-per-source", "500", "--skip-tokenizer"])
                 label = "Preprocess & curate dataset (smoke)" if smoke_preprocess else "Preprocess & curate dataset"
             elif stage == "train":
-                self.state.reset_training_series()
+                if not resume_latest:
+                    self.state.reset_training_series()
                 self.metrics_reader = MetricsLogReader(
-            resolve_live_log_path(self.train_cfg.metrics_log_path, workspace_dir=self.paths.workspace_dir)
-        )
+                    resolve_live_log_path(
+                        self.train_cfg.metrics_log_path, workspace_dir=self.paths.workspace_dir
+                    )
+                )
                 cmd = [
                     py,
                     str(self.repo_dir / "scripts" / "train.py"),
                     "--config",
                     str(self.train_cfg_path),
                 ]
-                label = f"Train BF16 LoRA ({self.train_cfg.model_name})"
+                if resume_latest:
+                    cmd.append("--resume-latest")
+                label = (
+                    f"Resume BF16 LoRA ({self.train_cfg.model_name})"
+                    if resume_latest
+                    else f"Train BF16 LoRA ({self.train_cfg.model_name})"
+                )
             elif stage == "eval":
                 cmd = [
                     py,
@@ -1180,6 +1195,8 @@ class CyberLLMApp(App[None]):
             self.launch_stages(["preprocess", "train", "eval", "export"])
         elif bid == "btn-run-train":
             self.launch_stages(["train"])
+        elif bid == "btn-resume-train":
+            self.launch_stages(["train"], resume_latest=True)
         elif bid == "btn-stop-job":
             self.action_stop_active_job()
         elif bid == "btn-dash-refresh":
