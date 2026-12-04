@@ -68,6 +68,9 @@ def _has_tui_deps(python_exe: Path, venv_dir: Path) -> bool:
 def _bootstrap_venv_and_reexec(passthrough_args: list[str]) -> None:
     paths = resolve_runtime_paths(_REPO_DIR)
     env = os.environ.copy()
+    env.setdefault("LANG", "C.UTF-8")
+    env.setdefault("LC_ALL", "C.UTF-8")
+    env.setdefault("PYTHONUTF8", "1")
     env.update(build_cache_env(paths))
     write_env_file(paths)
 

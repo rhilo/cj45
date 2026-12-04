@@ -1,9 +1,11 @@
-"""Unicode 8-dot Braille sub-pixel chart renderer and segmented meter bars."""
+"""High-resolution Unicode 8-dot Braille chart renderer, EMA smoothing, and UTF-8 detection."""
 
 from __future__ import annotations
 
 import locale
+import math
 import os
+import subprocess
 import sys
 from typing import Any
 
@@ -21,28 +23,74 @@ _BRAILLE_BITS: tuple[tuple[int, int], ...] = (
 )
 
 _DEFAULT_PALETTE: tuple[str, ...] = (
-    "#ff5f87",
-    "#ffd700",
-    "#00ff87",
-    "#00d7ff",
-    "#5fafd7",
+    "bright_red",
+    "bright_yellow",
+    "bright_green",
+    "bright_cyan",
+    "cyan",
 )
 
 
+def query_tmux_utf8() -> bool | None:
+    """Return True/False if running inside tmux (via #{client_utf8}), or None if outside tmux."""
+    if not os.environ.get("TMUX"):
+        return None
+    try:
+        proc = subprocess.run(
+            ["tmux", "display-message", "-p", "#{client_utf8}"],
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+            check=False,
+        )
+        out = proc.stdout.strip()
+        if out == "1":
+            return True
+        if out == "0":
+            return False
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def detect_ascii_mode() -> bool:
-    """Return True when terminal/SSH/tmux is likely to mangle Unicode Braille into '_'."""
+    """Use full Unicode Braille unless explicitly forced to ASCII or tmux client lacks UTF-8."""
     forced = os.environ.get("CYBERLLM_ASCII", "").strip().lower()
     if forced in ("1", "true", "yes", "on"):
         return True
     if forced in ("0", "false", "no", "off"):
         return False
-    # RunPod ssh.runpod.io proxy + container tmux routinely turns non-ASCII UTF-8 into '_'
-    if os.environ.get("RUNPOD_POD_ID"):
-        return True
+
+    tmux_utf8 = query_tmux_utf8()
+    if tmux_utf8 is not None:
+        return not tmux_utf8
+
     enc = (getattr(sys.stdout, "encoding", None) or locale.getpreferredencoding(False) or "").lower()
-    if "utf" not in enc:
-        return True
-    return False
+    return "utf" not in enc
+
+
+def compute_ema(series: list[float], alpha: float = 0.12) -> list[float]:
+    """Exponential moving average for smooth trendlines over noisy per-step SGD loss."""
+    if not series:
+        return []
+    out = [series[0]]
+    ema = series[0]
+    for val in series[1:]:
+        ema = alpha * val + (1.0 - alpha) * ema
+        out.append(ema)
+    return out
+
+
+def clip_resume_outliers(series: list[float], max_median_mult: float = 4.0) -> list[float]:
+    """Suppress absurd >4x-median single-step spikes (e.g. legacy resume tok/s spikes) from destroying Y-scale."""
+    if len(series) < 5:
+        return list(series)
+    ordered = sorted(series)
+    med = ordered[len(ordered) // 2]
+    if med <= 0:
+        return list(series)
+    cap = med * max_median_mult
+    return [min(v, cap) if v > cap else v for v in series]
 
 
 def _resample(series: list[float], target_len: int) -> list[float]:
@@ -79,10 +127,13 @@ def _compute_bounds(
     second_series: list[float | None] | None,
     y_min: float | None,
     y_max: float | None,
+    third_series: list[float] | None = None,
 ) -> tuple[float, float]:
-    vals = list(series)
+    vals = [v for v in series if math.isfinite(v)]
     if second_series:
-        vals.extend(v for v in second_series if v is not None)
+        vals.extend(v for v in second_series if v is not None and math.isfinite(v))
+    if third_series:
+        vals.extend(v for v in third_series if math.isfinite(v))
     if not vals:
         return (0.0 if y_min is None else y_min), (1.0 if y_max is None else y_max)
 
@@ -98,8 +149,8 @@ def _compute_bounds(
             hi = lo + 1.0
     elif y_min is None and y_max is None:
         span = hi - lo
-        lo -= span * 0.04
-        hi += span * 0.04
+        lo -= span * 0.05
+        hi += span * 0.05
     return lo, hi
 
 
@@ -117,8 +168,9 @@ def render_braille_series(
     y_max: float | None = None,
     fill: bool = True,
     second_series: list[float | None] | None = None,
+    overlay_series: list[float] | None = None,
 ) -> tuple[list[str], float, float]:
-    """Render a numeric series onto a Unicode Braille grid of (width x height) characters."""
+    """Render up to 3 layered numeric series onto an 8-dot Unicode Braille grid (2x4 sub-pixels/cell)."""
     w = max(4, int(width))
     h = max(2, int(height))
     if not series:
@@ -128,7 +180,7 @@ def render_braille_series(
 
     px_w = w * 2
     px_h = h * 4
-    lo, hi = _compute_bounds(series, second_series, y_min, y_max)
+    lo, hi = _compute_bounds(series, second_series, y_min, y_max, overlay_series)
 
     grid = [[0] * w for _ in range(h)]
 
@@ -152,6 +204,19 @@ def render_braille_series(
             for y_fill in range(py, px_h):
                 _plot(px, y_fill)
         prev_py = py
+
+    if overlay_series:
+        ov_sampled = _resample(overlay_series, px_w)
+        ov_prev: int | None = None
+        for px, val in enumerate(ov_sampled):
+            py = _value_to_py(val, lo, hi, px_h)
+            if ov_prev is not None:
+                step = 1 if py >= ov_prev else -1
+                for y_mid in range(ov_prev, py + step, step):
+                    _plot(px, y_mid)
+            else:
+                _plot(px, py)
+            ov_prev = py
 
     if second_series:
         sec_pts = _resample_optional(second_series, px_w)
@@ -198,8 +263,9 @@ def render_ascii_series(
     y_max: float | None = None,
     fill: bool = True,
     second_series: list[float | None] | None = None,
+    overlay_series: list[float] | None = None,
 ) -> tuple[list[str], float, float]:
-    """Render a crisp 100% pure-ASCII time-series plot (zero '_' corruption on SSH/tmux)."""
+    """Render a crisp pure-ASCII line/area chart when tmux/terminal lacks UTF-8."""
     w = max(4, int(width))
     h = max(2, int(height))
     if not series:
@@ -207,16 +273,28 @@ def render_ascii_series(
         hi = 1.0 if y_max is None else y_max
         return [" " * w for _ in range(h)], lo, hi
 
-    lo, hi = _compute_bounds(series, second_series, y_min, y_max)
+    lo, hi = _compute_bounds(series, second_series, y_min, y_max, overlay_series)
     grid = [[" "] * w for _ in range(h)]
     sampled = _resample(series, w)
 
+    prev_y: int | None = None
     for x, val in enumerate(sampled):
         y = _value_to_py(val, lo, hi, h)
-        grid[y][x] = "#" if fill else "*"
-        if fill:
+        if prev_y is not None and abs(y - prev_y) > 1:
+            step = 1 if y > prev_y else -1
+            for ym in range(prev_y + step, y, step):
+                grid[ym][x] = "|"
+        grid[y][x] = "." if overlay_series else ("*" if not fill else "#")
+        if fill and not overlay_series:
             for yf in range(y + 1, h):
                 grid[yf][x] = ":"
+        prev_y = y
+
+    if overlay_series:
+        ov_sampled = _resample(overlay_series, w)
+        for x, val in enumerate(ov_sampled):
+            y = _value_to_py(val, lo, hi, h)
+            grid[y][x] = "="
 
     if second_series:
         sec_pts = _resample_optional(second_series, w)
@@ -253,79 +331,93 @@ def render_colored_braille_rich(
     second_label: str = "",
     footer_meta: str = "",
     ascii_mode: bool = False,
+    show_ema: bool = False,
+    clip_outliers: bool = False,
 ) -> Any:
-    """Render a high-contrast btop-style Braille or pure-ASCII graph as a Rich Text renderable."""
+    """Render a high-detail btop-style Braille (or ASCII fallback) chart with EMA & multi-tick Y axis."""
     from rich.text import Text  # type: ignore
 
     axis_w = 8
     plot_w = max(8, width - axis_w - 2)
-    plot_h = max(3, height - (2 if footer_meta else 1))
+    plot_h = max(4, height - (2 if footer_meta else 1))
+
+    plot_series = clip_resume_outliers(series) if clip_outliers else list(series)
+    ema_series = compute_ema(plot_series, alpha=0.10) if (show_ema and len(plot_series) >= 3) else None
+
+    # When plotting EMA + raw on a loss curve, keep fill=False so the trendline & raw variance are razor-sharp.
+    effective_fill = False if ema_series is not None else fill
 
     if ascii_mode:
         rows, lo, hi = render_ascii_series(
-            series=series,
+            series=plot_series,
             width=plot_w,
             height=plot_h,
             y_min=y_min,
             y_max=y_max,
-            fill=fill,
+            fill=effective_fill,
             second_series=second_series,
+            overlay_series=ema_series,
         )
     else:
         rows, lo, hi = render_braille_series(
-            series=series,
+            series=plot_series,
             width=plot_w,
             height=plot_h,
             y_min=y_min,
             y_max=y_max,
-            fill=fill,
+            fill=effective_fill,
             second_series=second_series,
+            overlay_series=ema_series,
         )
 
     sep = "|" if ascii_mode else "│"
     out = Text()
-    out.append(f" {title}", style="bold #00d7ff")
-    if series:
-        cur = _format_num(series[-1], unit)
-        s_min = _format_num(min(series), unit)
-        s_max = _format_num(max(series), unit)
-        out.append(f"  cur:{cur}", style="bold #ffffff")
-        out.append(f"  min:{s_min} max:{s_max}", style="#c6c6c6")
+    out.append(f" {title}", style="bold bright_cyan")
+    if plot_series:
+        cur = _format_num(plot_series[-1], unit)
+        s_min = _format_num(min(plot_series), unit)
+        s_max = _format_num(max(plot_series), unit)
+        out.append(f"  cur:{cur}", style="bold bright_white")
+        if ema_series:
+            out.append(f"  ema:{_format_num(ema_series[-1], unit)}", style="bold bright_green")
+        else:
+            avg = sum(plot_series) / len(plot_series)
+            out.append(f"  avg:{_format_num(avg, unit)}", style="bright_cyan")
+        out.append(f"  min:{s_min} max:{s_max}", style="white")
     else:
-        out.append("  waiting for data...", style="italic #9e9e9e")
+        out.append("  waiting for data...", style="italic white")
 
     if second_series and second_label:
         sec_vals = [v for v in second_series if v is not None]
         if sec_vals:
             out.append(
                 f"  {sep} {second_label}:{_format_num(sec_vals[-1], unit)}",
-                style="bold #ffd700",
+                style="bold bright_yellow",
             )
     out.append("\n")
 
-    mid = (lo + hi) * 0.5
-    mid_row = plot_h // 2
+    # Multi-tick Y axis: 5 ticks when chart has >= 9 plot rows, else 3 ticks.
+    tick_rows: dict[int, float] = {
+        0: hi,
+        plot_h // 2: (lo + hi) * 0.5,
+        plot_h - 1: lo,
+    }
+    if plot_h >= 9:
+        tick_rows[plot_h // 4] = lo + 0.75 * (hi - lo)
+        tick_rows[(3 * plot_h) // 4] = lo + 0.25 * (hi - lo)
+
     pal_len = max(1, len(palette))
-
     for r_idx, row_str in enumerate(rows):
-        if r_idx == 0:
-            tick = _format_num(hi, unit)
-        elif r_idx == mid_row:
-            tick = _format_num(mid, unit)
-        elif r_idx == plot_h - 1:
-            tick = _format_num(lo, unit)
-        else:
-            tick = ""
-
+        tick = _format_num(tick_rows[r_idx], unit) if r_idx in tick_rows else ""
         color_idx = min(pal_len - 1, int((r_idx / max(1, plot_h - 1)) * (pal_len - 1)))
         color = palette[color_idx]
 
-        out.append(f"{tick:>{axis_w}} {sep}", style="#9e9e9e")
+        out.append(f"{tick:>{axis_w}} {sep}", style="white")
         out.append(row_str, style=f"bold {color}")
         if r_idx < plot_h - 1 or footer_meta:
             out.append("\n")
 
     if footer_meta:
-        out.append(f" {footer_meta}", style="#c6c6c6")
+        out.append(f" {footer_meta}", style="white")
 
     return out

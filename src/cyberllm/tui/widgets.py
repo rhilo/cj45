@@ -52,8 +52,8 @@ class GpuTelemetryBar(Static):
         sep = "|" if ascii_mode else "│"
         deg = "C" if ascii_mode else "°C"
         line = Text()
-        line.append(" CYBERLLM ", style="bold #000000 on #00d7ff")
-        line.append(f" {model_name} ", style="bold #af87ff")
+        line.append(" CYBERLLM ", style="bold bright_white on blue")
+        line.append(f" {model_name} ", style="bold bright_magenta")
 
         if gpu is not None and gpu.available:
             bf16_badge = (
@@ -61,36 +61,36 @@ class GpuTelemetryBar(Static):
                 if gpu.bf16_supported
                 else "NO-BF16"
             )
-            bf16_style = "bold #00ff87" if gpu.bf16_supported else "bold #ff5f87"
-            line.append(f"{sep} {gpu.name} ", style="bold #ffffff")
-            line.append(f"(drv {gpu.driver_version}, sm_{gpu.compute_cap.replace('.', '')} ", style="#c6c6c6")
+            bf16_style = "bold bright_green" if gpu.bf16_supported else "bold bright_red"
+            line.append(f"{sep} {gpu.name} ", style="bold bright_white")
+            line.append(f"(drv {gpu.driver_version}, sm_{gpu.compute_cap.replace('.', '')} ", style="white")
             line.append(bf16_badge, style=bf16_style)
-            line.append(") ", style="#c6c6c6")
+            line.append(") ", style="white")
 
             vram_bar = render_meter_bar(gpu.vram_pct, width=12, ascii_mode=ascii_mode)
-            vram_color = "#ff5f87" if gpu.vram_pct > 90 else ("#ffd700" if gpu.vram_pct > 75 else "#00ff87")
-            line.append(f"{sep} VRAM ", style="#c6c6c6")
+            vram_color = "bright_red" if gpu.vram_pct > 90 else ("bright_yellow" if gpu.vram_pct > 75 else "bright_green")
+            line.append(f"{sep} VRAM ", style="white")
             line.append(vram_bar, style=f"bold {vram_color}")
-            line.append(f" {gpu.vram_used_gb:.1f}/{gpu.vram_total_gb:.0f}GB ({gpu.vram_pct:.0f}%) ", style="bold #ffffff")
+            line.append(f" {gpu.vram_used_gb:.1f}/{gpu.vram_total_gb:.0f}GB ({gpu.vram_pct:.0f}%) ", style="bold bright_white")
 
-            util_color = "#00ff87" if gpu.gpu_util_pct >= 50 else "#00d7ff"
-            line.append(f"{sep} GPU ", style="#c6c6c6")
+            util_color = "bright_green" if gpu.gpu_util_pct >= 50 else "bright_cyan"
+            line.append(f"{sep} GPU ", style="white")
             line.append(f"{gpu.gpu_util_pct:.0f}% ", style=f"bold {util_color}")
-            line.append(f"{gpu.power_w:.0f}W {gpu.temp_c:.0f}{deg} ", style="#ffffff")
+            line.append(f"{gpu.power_w:.0f}W {gpu.temp_c:.0f}{deg} ", style="bright_white")
         else:
-            line.append(f"{sep} GPU: None / CPU Preview ", style="bold #ffd700")
+            line.append(f"{sep} GPU: None / CPU Preview ", style="bold bright_yellow")
 
         line.append(
             f"{sep} RAM {sys_snap.ram_used_gb:.0f}/{sys_snap.ram_total_gb:.0f}GB "
             f"{sep} DiskFree {sys_snap.disk_free_gb:.0f}GB ",
-            style="#c6c6c6",
+            style="white",
         )
         if active_stage:
             dot = "*" if ascii_mode else "●"
-            line.append(f"{sep} {dot} {STAGE_LABELS.get(active_stage, active_stage).upper()} ", style="bold #00ffff")
+            line.append(f"{sep} {dot} {STAGE_LABELS.get(active_stage, active_stage).upper()} ", style="bold bright_cyan")
         else:
             dot = "-" if ascii_mode else "○"
-            line.append(f"{sep} {dot} IDLE ", style="#9e9e9e")
+            line.append(f"{sep} {dot} IDLE ", style="white")
 
         self.update(line)
 
@@ -151,6 +151,8 @@ class BrailleChartWidget(Static):
         y_max: float | None = None,
         fill: bool = True,
         second_label: str = "",
+        show_ema: bool = False,
+        clip_outliers: bool = False,
     ) -> None:
         super().__init__(id=chart_id, classes="chart-card")
         self.chart_id = chart_id
@@ -161,6 +163,8 @@ class BrailleChartWidget(Static):
         self.y_max = y_max
         self.fill = fill
         self.second_label = second_label
+        self.show_ema = show_ema
+        self.clip_outliers = clip_outliers
         self._series: list[float] = []
         self._second_series: list[float | None] | None = None
         self._footer_meta = ""
@@ -176,6 +180,8 @@ class BrailleChartWidget(Static):
         y_min: float | None = None,
         y_max: float | None = None,
         ascii_mode: bool | None = None,
+        show_ema: bool | None = None,
+        clip_outliers: bool | None = None,
     ) -> None:
         self._series = list(series)
         self._second_series = list(second_series) if second_series is not None else None
@@ -189,11 +195,15 @@ class BrailleChartWidget(Static):
             self.y_max = y_max
         if ascii_mode is not None:
             self.ascii_mode = ascii_mode
+        if show_ema is not None:
+            self.show_ema = show_ema
+        if clip_outliers is not None:
+            self.clip_outliers = clip_outliers
         self.redraw()
 
     def redraw(self) -> None:
         w = max(30, self.size.width - 2) if self.size.width else 48
-        h = max(6, self.size.height) if self.size.height else 9
+        h = max(6, self.size.height - 2) if self.size.height else 10
         rendered = render_colored_braille_rich(
             title=self.title,
             series=self._series,
@@ -208,6 +218,8 @@ class BrailleChartWidget(Static):
             second_label=self.second_label,
             footer_meta=self._footer_meta,
             ascii_mode=self.ascii_mode,
+            show_ema=self.show_ema,
+            clip_outliers=self.clip_outliers,
         )
         self.update(rendered)
 

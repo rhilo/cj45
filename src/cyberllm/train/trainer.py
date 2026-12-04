@@ -187,7 +187,8 @@ def _build_telemetry_callback(
         def __init__(self) -> None:
             self._train_start = time.time()
             self._last_step_time = self._train_start
-            self._last_logged_step = 0
+            self._start_step: int | None = None
+            self._last_logged_step: int | None = None
             self._last_smi_ts = 0.0
             self._cached_gpu: GpuSnapshot | None = None
 
@@ -221,19 +222,27 @@ def _build_telemetry_callback(
             max_steps = int(getattr(state, "max_steps", 0))
             epoch = float(getattr(state, "epoch", 0.0) or 0.0)
 
-            step_delta = max(1, step - self._last_logged_step)
+            if self._start_step is None and step > 0:
+                # Anchor baseline on first callback so resuming from checkpoint-2000 computes delta=1 (not 2001)
+                self._start_step = max(0, step - 1)
+                self._last_logged_step = self._start_step
+                self._train_start = self._last_step_time
+
+            prev_step = self._last_logged_step if self._last_logged_step is not None else 0
+            step_delta = max(1, step - prev_step)
             dt = max(1e-3, now - self._last_step_time)
-            step_time_s = round(dt / step_delta, 3) if step > self._last_logged_step else None
+            step_time_s = round(dt / step_delta, 3) if step > prev_step else None
             tok_s = (
                 round((tokens_per_step_est * step_delta) / dt, 1)
-                if step > self._last_logged_step
+                if step > prev_step
                 else None
             )
 
             eta_s: float | None = None
-            if max_steps > step > 0:
+            done_since_start = step - (self._start_step or 0)
+            if max_steps > step > 0 and done_since_start > 0:
                 elapsed = now - self._train_start
-                rate = step / max(1e-3, elapsed)
+                rate = done_since_start / max(1e-3, elapsed)
                 if rate > 0:
                     eta_s = round((max_steps - step) / rate, 1)
 
@@ -270,27 +279,35 @@ def _build_telemetry_callback(
             for writer in writers:
                 writer.append(record)
 
-            if step > self._last_logged_step:
+            if self._last_logged_step is None or step > self._last_logged_step:
                 self._last_logged_step = step
                 self._last_step_time = now
 
-            parts = [f"[iter {step}/{max_steps} ep={epoch:.2f}]"]
-            if record.loss is not None:
-                parts.append(f"loss={record.loss:.4f}")
-            if record.eval_loss is not None:
-                parts.append(f"eval_loss={record.eval_loss:.4f}")
-            if record.learning_rate is not None:
-                parts.append(f"lr={record.learning_rate:.2e}")
-            if record.grad_norm is not None:
-                parts.append(f"gnorm={record.grad_norm:.3f}")
-            if record.tokens_per_sec is not None:
-                parts.append(f"{record.tokens_per_sec:.0f} tok/s")
-            if vram_used_mb and vram_total_mb:
-                parts.append(
-                    f"vram={vram_used_mb / 1024:.1f}/{vram_total_mb / 1024:.0f}GB"
-                    + (f" util={gpu_util:.0f}%" if gpu_util is not None else "")
-                )
-            print(" | ".join(parts), flush=True)
+            # Print concise milestone lines to stdout (full logging_steps=1 telemetry is in iterations.jsonl)
+            is_milestone = (
+                stage == "eval"
+                or step <= 1
+                or (self._start_step is not None and step == self._start_step + 1)
+                or (step % 50 == 0)
+            )
+            if is_milestone:
+                parts = [f"[iter {step}/{max_steps} ep={epoch:.2f}]"]
+                if record.loss is not None:
+                    parts.append(f"loss={record.loss:.4f}")
+                if record.eval_loss is not None:
+                    parts.append(f"eval_loss={record.eval_loss:.4f}")
+                if record.learning_rate is not None:
+                    parts.append(f"lr={record.learning_rate:.2e}")
+                if record.grad_norm is not None:
+                    parts.append(f"gnorm={record.grad_norm:.3f}")
+                if record.tokens_per_sec is not None:
+                    parts.append(f"{record.tokens_per_sec:.0f} tok/s")
+                if vram_used_mb and vram_total_mb:
+                    parts.append(
+                        f"vram={vram_used_mb / 1024:.1f}/{vram_total_mb / 1024:.0f}GB"
+                        + (f" util={gpu_util:.0f}%" if gpu_util is not None else "")
+                    )
+                print(" | ".join(parts), flush=True)
 
     return _IterationTelemetryCallback()
 
@@ -528,6 +545,14 @@ def train_bf16_lora(
         )
         trainer_kwargs["callbacks"] = [callback]
         trainer = SFTTrainer(**trainer_kwargs)
+        # Drop HF's raw {'loss': ...} dict stdout printer; live telemetry lives in iterations.jsonl
+        try:
+            from transformers.trainer_callback import PrinterCallback  # type: ignore
+
+            if hasattr(trainer, "remove_callback"):
+                trainer.remove_callback(PrinterCallback)
+        except Exception:
+            pass
 
         if config.train_on_responses_only and not config.packing:
             from unsloth.chat_templates import train_on_responses_only  # type: ignore

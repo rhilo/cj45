@@ -46,7 +46,7 @@ from cyberllm.paths import resolve_live_log_path, resolve_workspace_path, to_wor
 from cyberllm.preprocess.schema import PipelineConfig
 from cyberllm.train.config import TrainConfig, apply_preset
 from cyberllm.train.metrics import MetricsLogReader
-from cyberllm.tui.braille_graph import detect_ascii_mode
+from cyberllm.tui.braille_graph import detect_ascii_mode, query_tmux_utf8
 from cyberllm.tui.jobs import JobManager, JobState, LogFileTailer
 from cyberllm.tui.provision import (
     RuntimePaths,
@@ -69,16 +69,32 @@ from cyberllm.tui.widgets import (
     StageClicked,
 )
 
-_LOSS_PALETTE = ("#ff5f87", "#ffaf00", "#ffd700", "#00ff87")
-_METRIC_PALETTE = ("#af87ff", "#8787ff", "#00d7ff", "#00ff87")
-_GPU_PALETTE = ("#ff5f87", "#ffd700", "#00ff87", "#00ffff")
-_VRAM_PALETTE = ("#ff5faf", "#af87ff", "#5fafff", "#00ff87")
+_LOSS_PALETTE = ("bright_red", "yellow", "bright_yellow", "bright_green")
+_METRIC_PALETTE = ("bright_magenta", "magenta", "bright_cyan", "bright_green")
+_GPU_PALETTE = ("bright_red", "bright_yellow", "bright_green", "bright_cyan")
+_VRAM_PALETTE = ("bright_magenta", "magenta", "bright_cyan", "bright_green")
 
 
 def _select_options(values: list[tuple[str, str]], current: str) -> list[tuple[str, str]]:
     if any(v == current for _, v in values):
         return values
     return [*values, (current, current)]
+
+
+def _is_redundant_step_log(line: str) -> bool:
+    """Filter per-step training spam already shown in Iteration Telemetry table & charts."""
+    s = line.strip()
+    if s.startswith("{'loss':") or s.startswith('{"loss":'):
+        return True
+    if s.startswith("[iter ") and "eval_loss=" not in s:
+        # Keep step 1 and every 50th step as milestone markers in Live Execution Log
+        try:
+            step_part = s.split(" ", 2)[1].split("/", 1)[0]
+            step_num = int(step_part)
+            return step_num > 1 and (step_num % 50 != 0)
+        except (IndexError, ValueError):
+            return False
+    return False
 
 
 class QuitConfirmScreen(ModalScreen[str]):
@@ -462,9 +478,17 @@ class CyberLLMApp(App[None]):
         yield Footer()
 
     async def on_mount(self) -> None:
+        if "ansi-dark" in self.available_themes:
+            self.theme = "ansi-dark"
         self._init_tables()
         self._populate_config_widgets()
         self._load_existing_reports()
+
+        if query_tmux_utf8() is False:
+            self._append_log(
+                "NOTE: Current tmux client attached without UTF-8 (#{client_utf8}=0). "
+                "For 8-dot Unicode Braille graphs, detach (Ctrl+a d) and run `tmux -u attach -t cyberllm`."
+            )
 
         await self._refresh_hardware()
         await self._refresh_env_status()
@@ -557,6 +581,8 @@ class CyberLLMApp(App[None]):
                 setup_log = self.query_one("#setup-log", RichLog)
                 is_setup = "setup" in job.stages
                 for line in new_lines:
+                    if not is_setup and _is_redundant_step_log(line):
+                        continue
                     dash_log.write(line)
                     if is_setup:
                         setup_log.write(line)
@@ -837,27 +863,45 @@ class CyberLLMApp(App[None]):
 
         eta_txt = ""
         if self.state.eta_seconds is not None and self.state.eta_seconds > 0:
-            mins, secs = divmod(int(self.state.eta_seconds), 60)
-            eta_txt = f"ETA {mins}m{secs:02d}s | "
+            total_m = int(self.state.eta_seconds) // 60
+            hrs, mins = divmod(total_m, 60)
+            eta_txt = f"ETA {hrs}h{mins:02d}m | " if hrs else f"ETA {mins}m | "
+
+        pct_txt = (
+            f" ({(self.state.current_step / self.state.max_steps) * 100:.1f}%)"
+            if self.state.max_steps > 0
+            else ""
+        )
+        last_rec = self.state.recent_iterations[-1] if self.state.recent_iterations else None
+        extra_meta = ""
+        if last_rec is not None:
+            if last_rec.learning_rate is not None:
+                extra_meta += f" | lr {last_rec.learning_rate:.2e}"
+            if last_rec.grad_norm is not None:
+                extra_meta += f" | gnorm {last_rec.grad_norm:.3f}"
 
         self.query_one("#chart-loss", BrailleChartWidget).set_data(
             loss_series,
             second_series=eval_series,
-            title=f"Loss [{win_lbl}] (click: zoom)",
-            footer_meta=f"{eta_txt}step {self.state.current_step}/{self.state.max_steps} | ep {self.state.current_epoch:.2f}",
+            title=f"Loss [{win_lbl}] (raw + EMA, click: zoom)",
+            footer_meta=f"{eta_txt}step {self.state.current_step}/{self.state.max_steps}{pct_txt} | ep {self.state.current_epoch:.2f}{extra_meta}",
             ascii_mode=self.ascii_mode,
+            show_ema=True,
         )
 
         mode = self._metric_modes[self._metric_idx]
         if mode == "tok_s":
             m_series = self.state.tok_s_series[-win:] if win else self.state.tok_s_series
             m_title, m_unit = "Throughput tok/s (click: cycle)", ""
+            clip_out = True
         elif mode == "grad_norm":
             m_series = self.state.grad_norm_series[-win:] if win else self.state.grad_norm_series
             m_title, m_unit = "Grad Norm (click: cycle)", ""
+            clip_out = True
         else:
             m_series = self.state.lr_series[-win:] if win else self.state.lr_series
             m_title, m_unit = "Learning Rate (click: cycle)", ""
+            clip_out = False
 
         self.query_one("#chart-metric", BrailleChartWidget).set_data(
             m_series,
@@ -865,6 +909,7 @@ class CyberLLMApp(App[None]):
             unit=m_unit,
             footer_meta=f"samples={len(m_series)} | logging_steps={self.train_cfg.logging_steps}",
             ascii_mode=self.ascii_mode,
+            clip_outliers=clip_out,
         )
 
         gpu = self.sys_snapshot.primary_gpu

@@ -1,26 +1,26 @@
-/* High-contrast jet-black theme tuned for both TrueColor and 256-color terminals (macOS Terminal.app + tmux). */
+/* Native terminal ANSI theme: uses SGR 49 (ansi_default) so background & contrast match the user's shell 1:1. */
 
 Screen {
-    background: #000000;
-    color: #ffffff;
+    background: ansi_default;
+    color: ansi_bright_white;
 }
 
 Header {
-    background: #080808;
-    color: #00d7ff;
+    background: ansi_default;
+    color: ansi_bright_cyan;
     text-style: bold;
 }
 
 Footer {
-    background: #080808;
-    color: #d0d0d0;
+    background: ansi_default;
+    color: ansi_white;
 }
 
 #gpu-bar {
     height: 3;
-    background: #080808;
-    color: #ffffff;
-    border: round #00afd7;
+    background: ansi_default;
+    color: ansi_bright_white;
+    border: round ansi_cyan;
     padding: 0 1;
     margin: 0 1;
 }
@@ -28,48 +28,48 @@ Footer {
 TabbedContent {
     height: 1fr;
     margin: 0 1;
-    background: #000000;
+    background: ansi_default;
 }
 
 TabPane {
     padding: 1 0 0 0;
-    background: #000000;
+    background: ansi_default;
 }
 
 Tabs {
-    background: #080808;
+    background: ansi_default;
 }
 
 Tab {
-    color: #bcbcbc;
-    background: #080808;
+    color: ansi_white;
+    background: ansi_default;
     padding: 0 2;
 }
 
 Tab:hover {
-    color: #ffffff;
-    background: #1c1c1c;
+    color: ansi_bright_white;
+    text-style: bold underline;
 }
 
 Tab.-active {
-    color: #000000;
-    background: #00d7ff;
-    text-style: bold;
+    color: ansi_bright_cyan;
+    background: ansi_default;
+    text-style: bold underline;
 }
 
 .panel {
-    background: #000000;
-    color: #ffffff;
-    border: round #5f87af;
+    background: ansi_default;
+    color: ansi_bright_white;
+    border: round ansi_cyan;
     padding: 1;
 }
 
 .panel:focus-within {
-    border: round #00d7ff;
+    border: round ansi_bright_cyan;
 }
 
 .section-title {
-    color: #00d7ff;
+    color: ansi_bright_cyan;
     text-style: bold;
     margin: 0 0 1 0;
 }
@@ -82,38 +82,38 @@ Tab.-active {
 .stage-card {
     width: 1fr;
     height: 5;
-    background: #080808;
-    color: #e4e4e4;
-    border: round #585858;
+    background: ansi_default;
+    color: ansi_white;
+    border: round ansi_white;
     padding: 0 1;
     margin: 0 1 0 0;
     content-align: center middle;
 }
 
 .stage-card:hover {
-    border: round #00d7ff;
-    background: #121212;
-    color: #ffffff;
+    border: round ansi_bright_cyan;
+    color: ansi_bright_white;
+    text-style: bold;
 }
 
 .stage-done {
-    border: round #00ff87;
-    color: #00ff87;
-    background: #001a0f;
+    border: round ansi_bright_green;
+    color: ansi_bright_green;
+    background: ansi_default;
     text-style: bold;
 }
 
 .stage-running {
-    border: round #00d7ff;
-    color: #00ffff;
-    background: #002030;
+    border: round ansi_bright_cyan;
+    color: ansi_bright_cyan;
+    background: ansi_default;
     text-style: bold;
 }
 
 .stage-error {
-    border: round #ff5f87;
-    color: #ff5f87;
-    background: #26000a;
+    border: round ansi_bright_red;
+    color: ansi_bright_red;
+    background: ansi_default;
     text-style: bold;
 }
 
@@ -125,95 +125,96 @@ Tab.-active {
 Button {
     margin: 0 1 0 0;
     min-width: 14;
-    background: #262626;
-    color: #ffffff;
-    border: tall #585858;
+    background: ansi_default;
+    color: ansi_bright_white;
+    border: tall ansi_white;
     text-style: bold;
 }
 
 Button:hover {
-    background: #3a3a3a;
-    color: #ffffff;
-    border: tall #00d7ff;
+    background: ansi_default;
+    color: ansi_bright_cyan;
+    border: tall ansi_bright_cyan;
 }
 
 Button:focus {
-    background: #303030;
-    color: #ffffff;
-    border: tall #00ffff;
+    background: ansi_default;
+    color: ansi_bright_yellow;
+    border: tall ansi_bright_yellow;
     text-style: bold underline;
 }
 
 Button.primary {
-    background: #005faf;
-    color: #ffffff;
-    border: tall #00afff;
+    background: ansi_blue;
+    color: ansi_bright_white;
+    border: tall ansi_bright_cyan;
     text-style: bold;
 }
 
 Button.primary:hover, Button.primary:focus {
-    background: #0087d7;
-    color: #ffffff;
-    border: tall #ffffff;
+    background: ansi_cyan;
+    color: ansi_bright_white;
+    border: tall ansi_bright_white;
 }
 
 Button.success {
-    background: #00875f;
-    color: #ffffff;
-    border: tall #00ff87;
+    background: ansi_green;
+    color: ansi_bright_white;
+    border: tall ansi_bright_green;
     text-style: bold;
 }
 
 Button.success:hover, Button.success:focus {
-    background: #00af5f;
-    color: #ffffff;
-    border: tall #ffffff;
+    background: ansi_bright_green;
+    color: ansi_black;
+    border: tall ansi_bright_white;
 }
 
 Button.danger {
-    background: #af002a;
-    color: #ffffff;
-    border: tall #ff5f87;
+    background: ansi_red;
+    color: ansi_bright_white;
+    border: tall ansi_bright_red;
     text-style: bold;
 }
 
 Button.danger:hover, Button.danger:focus {
-    background: #d7003a;
-    color: #ffffff;
-    border: tall #ffffff;
+    background: ansi_bright_red;
+    color: ansi_bright_white;
+    border: tall ansi_bright_white;
 }
 
 Button.accent {
-    background: #5f00af;
-    color: #ffffff;
-    border: tall #af87ff;
+    background: ansi_magenta;
+    color: ansi_bright_white;
+    border: tall ansi_bright_magenta;
     text-style: bold;
 }
 
 Button.accent:hover, Button.accent:focus {
-    background: #8700d7;
-    color: #ffffff;
-    border: tall #ffffff;
+    background: ansi_bright_magenta;
+    color: ansi_bright_white;
+    border: tall ansi_bright_white;
 }
 
 #charts-grid {
     layout: grid;
     grid-size: 2 2;
     grid-gutter: 1;
-    height: 18;
+    height: 55%;
+    min-height: 22;
     margin: 0 0 1 0;
 }
 
 .chart-card {
     height: 100%;
-    background: #000000;
-    color: #ffffff;
-    border: round #5f87af;
+    background: ansi_default;
+    color: ansi_bright_white;
+    border: round ansi_cyan;
     padding: 0 1;
 }
 
 .chart-card:hover {
-    border: round #00d7ff;
+    border: round ansi_bright_cyan;
 }
 
 #dashboard-bottom {
@@ -233,28 +234,28 @@ Button.accent:hover, Button.accent:focus {
 }
 
 DataTable {
-    background: #000000;
-    color: #ffffff;
+    background: ansi_default;
+    color: ansi_bright_white;
     height: 1fr;
 }
 
 DataTable > .datatable--header {
-    background: #1c1c1c;
-    color: #00d7ff;
-    text-style: bold;
+    background: ansi_default;
+    color: ansi_bright_cyan;
+    text-style: bold underline;
 }
 
 DataTable > .datatable--cursor {
-    background: #005faf;
-    color: #ffffff;
+    background: ansi_blue;
+    color: ansi_bright_white;
     text-style: bold;
 }
 
 RichLog {
-    background: #000000;
-    color: #e4e4e4;
+    background: ansi_default;
+    color: ansi_bright_white;
     height: 1fr;
-    border: round #444444;
+    border: round ansi_white;
     padding: 0 1;
 }
 
@@ -277,7 +278,7 @@ RichLog {
 
 .compact-label {
     width: 13;
-    color: #e4e4e4;
+    color: ansi_bright_white;
     padding: 1 1 0 0;
 }
 
@@ -299,27 +300,27 @@ RichLog {
 }
 
 .preset-card {
-    background: #080808;
-    color: #ffffff;
-    border: round #585858;
+    background: ansi_default;
+    color: ansi_bright_white;
+    border: round ansi_white;
     padding: 1;
     height: 100%;
 }
 
 .preset-card:hover {
-    border: round #af87ff;
+    border: round ansi_bright_magenta;
 }
 
 .preset-fits {
-    border: round #00ff87;
+    border: round ansi_bright_green;
 }
 
 .preset-tight {
-    border: round #ffd700;
+    border: round ansi_bright_yellow;
 }
 
 .preset-oom {
-    border: round #ff5f87;
+    border: round ansi_bright_red;
 }
 
 #configs-scroll {
@@ -343,35 +344,38 @@ RichLog {
 
 .field-label {
     width: 24;
-    color: #e4e4e4;
+    color: ansi_bright_white;
     padding: 1 1 0 0;
 }
 
 Input {
     width: 1fr;
-    background: #0a0a0a;
-    border: round #5f87af;
-    color: #ffffff;
+    background: ansi_default;
+    border: round ansi_cyan;
+    color: ansi_bright_white;
 }
 
 Input:focus {
-    border: round #00ffff;
-    background: #121212;
+    border: round ansi_bright_yellow;
+    background: ansi_default;
 }
 
 Select {
     width: 1fr;
+    background: ansi_default;
+    color: ansi_bright_white;
 }
 
 Switch {
     margin: 0 1 0 0;
+    background: ansi_default;
 }
 
 #vram-fit-banner {
     height: 3;
-    background: #080808;
-    color: #ffffff;
-    border: round #00d7ff;
+    background: ansi_default;
+    color: ansi_bright_white;
+    border: round ansi_bright_cyan;
     padding: 0 1;
     margin: 0 0 1 0;
     content-align: left middle;
@@ -394,26 +398,26 @@ Switch {
 
 QuitConfirmScreen {
     align: center middle;
-    background: #000000 80%;
+    background: ansi_default;
 }
 
 #quit-dialog {
     width: 68;
     height: auto;
-    background: #080808;
-    color: #ffffff;
-    border: round #00d7ff;
+    background: ansi_default;
+    color: ansi_bright_white;
+    border: round ansi_bright_cyan;
     padding: 1 2;
 }
 
 #quit-title {
-    color: #ffd700;
+    color: ansi_bright_yellow;
     text-style: bold;
     margin: 0 0 1 0;
 }
 
 #quit-body {
-    color: #ffffff;
+    color: ansi_bright_white;
     margin: 0 0 1 0;
 }
 

@@ -21,6 +21,8 @@ if str(_SRC) not in sys.path:
 from cyberllm.hardware.gpu import parse_nvidia_smi_csv  # noqa: E402
 from cyberllm.train.metrics import IterationRecord  # noqa: E402
 from cyberllm.tui.braille_graph import (  # noqa: E402
+    clip_resume_outliers,
+    compute_ema,
     detect_ascii_mode,
     render_ascii_series,
     render_braille_series,
@@ -78,12 +80,21 @@ class TestBrailleGraphAndState(unittest.TestCase):
         self.assertEqual(len(ascii_rows), 4)
         self.assertTrue(all(row.isascii() for row in ascii_rows))
         rich_out = render_colored_braille_rich(
-            title="Loss", series=[2.0, 1.2], width=40, height=6, ascii_mode=True
+            title="Loss", series=[2.0, 1.5, 1.2, 1.0], width=40, height=12, ascii_mode=True, show_ema=True
         )
         self.assertTrue(rich_out.plain.isascii())
-        with mock.patch.dict(os.environ, {"RUNPOD_POD_ID": "pod123"}, clear=False):
-            os.environ.pop("CYBERLLM_ASCII", None)
+        self.assertIn("ema:", rich_out.plain)
+
+        # Resume outlier clipping suppresses >4x median spikes without distorting normal throughput
+        clipped = clip_resume_outliers([215016.0, 4000.0, 4200.0, 3900.0, 4100.0, 4050.0])
+        self.assertLessEqual(max(clipped), 17000.0)
+        self.assertEqual(len(compute_ema([2.0, 1.5, 1.0])), 3)
+
+        os.environ.pop("CYBERLLM_ASCII", None)
+        with mock.patch("cyberllm.tui.braille_graph.query_tmux_utf8", return_value=False):
             self.assertTrue(detect_ascii_mode())
+        with mock.patch("cyberllm.tui.braille_graph.query_tmux_utf8", return_value=True):
+            self.assertFalse(detect_ascii_mode())
 
     def test_pipeline_state_ingestion_and_run_reset(self) -> None:
         state = PipelineState()
