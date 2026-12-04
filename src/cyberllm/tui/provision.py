@@ -121,7 +121,9 @@ def resolve_runtime_paths(repo_dir: Path) -> RuntimePaths:
     venv_dir = _resolve_posix_dir("CYBERLLM_VENV", default_venv)
 
     bin_py = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    hf_home = Path(os.environ.get("HF_HOME", str(cache_dir / "huggingface")))
+    # Hugging Face Hub uses filelock (flock), symlinks, and hf_xet/hf_transfer writes
+    # that deadlock on S3-backed FUSE mounts (e.g. RunPod Global volumes); keep HF_HOME on POSIX disk.
+    hf_home = _resolve_posix_dir("HF_HOME", exec_cache_root / "huggingface")
 
     return RuntimePaths(
         workspace_dir=workspace,

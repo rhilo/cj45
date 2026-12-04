@@ -196,7 +196,7 @@ class TestBrailleGraphAndState(unittest.TestCase):
                     self.assertEqual(paths.uv_python_dir, expected_local / "uv-python")
                     self.assertEqual(paths.pip_cache_dir, expected_local / "pip")
                     self.assertEqual(paths.torch_extensions_dir, expected_local / "torch_extensions")
-                    self.assertEqual(paths.hf_home, Path(tmp).resolve() / ".cache" / "huggingface")
+                    self.assertEqual(paths.hf_home, expected_local / "huggingface")
                     self.assertEqual(paths.logs_dir, Path(tmp).resolve() / "logs")
 
                     env_map = build_cache_env(paths)

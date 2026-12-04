@@ -29,18 +29,19 @@ if [ "${CHMOD_OK}" -eq 1 ]; then
     export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-${EXEC_CACHE_ROOT}/uv-python}"
     export TORCH_EXTENSIONS_DIR="${TORCH_EXTENSIONS_DIR:-${EXEC_CACHE_ROOT}/torch_extensions}"
     export PIP_CACHE_DIR="${PIP_CACHE_DIR:-${EXEC_CACHE_ROOT}/pip}"
+    export HF_HOME="${HF_HOME:-${CACHE_ROOT}/huggingface}"
 else
-    echo "Warning: ${WORKSPACE_DIR} disallows POSIX chmod; forcing venv and uv/pip/torch caches onto local disk (HF cache & outputs remain in ${WORKSPACE_DIR})."
+    echo "Warning: ${WORKSPACE_DIR} disallows POSIX chmod (Global S3/FUSE mount); placing venv, uv, pip, torch, and HF caches on local NVMe (datasets/outputs/logs remain in ${WORKSPACE_DIR})."
     EXEC_CACHE_ROOT="${HOME}/.cache/cyberllm"
     VENV_DIR="${EXEC_CACHE_ROOT}/venv"
     export UV_CACHE_DIR="${EXEC_CACHE_ROOT}/uv"
     export UV_PYTHON_INSTALL_DIR="${EXEC_CACHE_ROOT}/uv-python"
-    export TORCH_EXTENSIONS_DIR="${EXEC_CACHE_ROOT}/torch_extensions"
+    export TORCH_EXTENSIONS_DIR="${TORCH_EXTENSIONS_DIR:-${EXEC_CACHE_ROOT}/torch_extensions}"
     export PIP_CACHE_DIR="${EXEC_CACHE_ROOT}/pip"
+    export HF_HOME="${EXEC_CACHE_ROOT}/huggingface"
 fi
 
 export UV_LINK_MODE="${UV_LINK_MODE:-hardlink}"
-export HF_HOME="${HF_HOME:-${CACHE_ROOT}/huggingface}"
 export HF_HUB_ENABLE_HF_TRANSFER="${HF_HUB_ENABLE_HF_TRANSFER:-1}"
 
 mkdir -p "${WORKSPACE_DIR}" "${UV_CACHE_DIR}" "${UV_PYTHON_INSTALL_DIR}" "${HF_HOME}" "${TORCH_EXTENSIONS_DIR}" "${PIP_CACHE_DIR}" "${WORKSPACE_DIR}/logs"
